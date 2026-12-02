@@ -96,16 +96,18 @@ OpenAPI 文档在 `/v3/api-docs`，接口调试页在 [Swagger UI](http://127.0.
 7. 提示词模板：`GET /api/v1/prompt-templates?projectId=&type=` 同时返回系统模板与项目模板；`POST /api/v1/prompt-templates` 建项目模板，`POST /{id}/versions` 追加版本（系统模板 403），`POST /{id}/copy` 复制为项目模板。
 8. AI 一键创作。`POST /api/v1/creation-requests/quote` 估算，`POST /api/v1/creation-requests` 提交后固定知识库和提示词版本并预占算粒。提交可按类型传 `promptVersions`（`templateId`、`version`），各缺省类型使用系统模板。`GET /api/v1/creation-requests/{id}` 查看进度和版本，`POST /api/v1/creation-jobs/{id}/retry` 补跑。Worker 需单独以 `worker` profile 启动。
 9. 矩阵账号：`POST /api/v1/channel-accounts/manual` 登记发布目标（自动建当日额度桶），`GET /api/v1/channel-accounts?projectId=&channel=&groupId=` 列表，`PATCH /api/v1/channel-accounts/{id}` 改发布开关／上限，`POST /api/v1/channel-accounts/{id}/revoke` 撤销授权，`GET /api/v1/channel-accounts/{id}/quota` 看当日额度；分组用 `GET|POST /api/v1/account-groups` 与 `PUT /api/v1/account-groups/{id}/members`（带版本校验）。
-10. 稿件与审核。`POST /api/v1/content-drafts` 建稿，`POST /api/v1/content-drafts/{id}/revisions` 保存新版本，`POST /api/v1/content-drafts/{id}/submit` 提交审核，`POST /api/v1/content-revisions/{id}/review` 通过或退回。退回必填理由，限项目审核人员或租户管理员操作。
+10. 稿件与审核。`POST /api/v1/content-drafts` 建稿，`POST /api/v1/content-drafts/{id}/revisions` 保存新版本，`POST /api/v1/content-drafts/{id}/submit` 提交审核，`POST /api/v1/content-revisions/{id}/review` 通过或退回。退回必填理由，限项目审核人员或租户管理员操作。审核辅助：`GET /api/v1/content-drafts/{id}/review-hints` 按企业知识库检查品牌用名、城市主题一致性、绝对化用语与证书案例来源，只提示不替代人工审核。
 11. 预览与确认。`POST /api/v1/publish-plans/{id}/preview` 展开时点、账号与内容，并返回容量和冲突。`GET /api/v1/publish-plans/{id}/previews/{previewId}/candidates?offset=0&limit=50` 分页读取冻结候选。`POST /api/v1/publish-previews/{id}/confirm` 接收 `planRevision` 和 `acceptedSkippedCandidateIds`，跳过项使用预览中的 `index`。资源组稿由审核人员或租户管理员确认。账号日额度按租户时区的计划日统计。确认支持 `Idempotency-Key` 重放。
-12. 发布执行。Worker 通过本地替身投递自动发布项。`GET /api/v1/publish-records?projectId=&status=MANUAL_REQUIRED&contentType=` 筛选已到点的人工待办。`GET /api/v1/publish-items/{id}/materials` 下载排期版本的文案和有序原件 ZIP。`POST /api/v1/publish-items/{id}/receipt` 登记人工回执，已发布须填 `externalId` 或 `receiptUrl`，未发布须填 `note`。`POST .../retry` 重试，`POST .../skip` 跳过。
+12. 发布执行。Worker 先在短事务内发放发送许可，再在事务外经本地替身投递，结果归并后写尝试。`GET /api/v1/publish-records?projectId=&status=MANUAL_REQUIRED&contentType=` 筛选已到点的人工待办。`GET /api/v1/publish-items/{id}/materials` 下载排期版本的文案和有序原件 ZIP。`POST /api/v1/publish-items/{id}/receipt` 登记人工回执，已发布须填 `externalId` 或 `receiptUrl`，未发布须填 `note`。`POST /api/v1/publish-items/batch-receipt` 对多条人工项批量回执。`POST .../retry` 重试失败项时重新校验日额度，`POST .../skip` 跳过尚可取消的项。结果未知（`UNKNOWN`）的项由项目审核人员或租户管理员调用 `POST /api/v1/publish-items/{id}/reconcile` 对账，须填写核对理由，核为已发布时还须提供作品 ID 或凭证链接。回执与对账可填已核验的 `publishedAt`（ISO 8601，含时区）。`POST /api/v1/publish-items/{id}/evidence`（multipart，可带截图）登记发布回执或搜索凭证，`GET` 读取列表，`GET /api/v1/publish-evidence/{id}/download` 下载截图，`DELETE /api/v1/publish-evidence/{id}` 删除。
 13. 素材派生：`POST /api/v1/media-assets/{id}/variants` 生成/重算缩略图与压缩版，`GET .../variants` 看规格，`GET .../download?kind=ORIGINAL|THUMBNAIL|COMPRESSED` 取签名地址，`GET .../thumbnail` 内联缩略图。
 14. 文本资源与算粒：`GET|POST /api/v1/text-resources`、`PATCH /api/v1/text-resources/{id}`、`GET|POST /api/v1/resource-groups`、`GET /api/v1/grain-wallet`、`GET /api/v1/grain-wallet/ledger`、`POST /api/v1/grain-wallet/grant`（演示充值，仅管理员）。
 15. 素材入库：`POST /api/v1/media-assets/uploads`（项目、文件名、类型、大小）拿签名地址 → 直传 PUT → `POST /api/v1/media-assets/uploads/{id}/complete` 校验入库；未配桶 CORS 时用 `POST /api/v1/media-assets/{id}/content`（multipart）经 API 中转。列表 `GET /api/v1/media-assets?projectId=...`，归组/归档 `PATCH /api/v1/media-assets/{id}`，分组 `GET|POST /api/v1/media-groups`。
 16. 发布计划草稿：`POST /api/v1/publish-plans`（项目、任务名、用途、内容类型、执行方式、时区、排期、候选选择）→ `PATCH /api/v1/publish-plans/{id}`（必须带 `planRevision`，每次修改递增版本并写入不可变快照；版本过期返回 409 `PLAN_REVISION_STALE`）→ `GET /api/v1/publish-plans?projectId=...` 与 `GET /api/v1/publish-plans/{id}/versions`。草稿维护限租户管理员或该项目运营人员，审核人员只读。
 17. 计划控制。项目审核人员或租户管理员可调用 `POST /api/v1/publish-plans/{id}/pause`、`/resume` 和 `/stop`。停止取消尚未开始的项，保留已到期的人工回执入口以及已提交或待确认的自动项。
 18. 工作台。 `GET /api/v1/workbench?projectId=&date=YYYY-MM-DD` 按租户时区汇总发布记录，省略日期时使用租户当天。发布成功按回执确认日期统计，其余状态按计划日期统计。模拟成功和待确认分别显示，试发有单独标记。点击工作台卡片进入相同日期和分类的明细；`GET /api/v1/publish-records` 新增可选的 `date`、`bucket`、`limit` 和 `beforeId`，后续页用上一页最后一条的发布项 ID 作为 `beforeId`。
-19. 交付导出。项目审核与发布人员或租户管理员可调用 `POST /api/v1/delivery-exports`，提交 `projectId`、`from` 和 `to`（两端含当天）。CSV 包含状态计数、稿件、账号、回执确认时间、作品 ID 和发布凭证链接，最多 31 天或 1000 条。导出记录项目、操作者和日期口径。现有回执仅保存确认时间，CSV 的实际发布时间留空。
+19. 交付导出。项目审核与发布人员或租户管理员可调用 `POST /api/v1/delivery-exports`，提交 `projectId`、`from` 和 `to`（两端含当天）。CSV 包含状态计数、稿件、账号、回执确认时间、作品 ID、发布凭证链接、实际发布时间与搜索凭证数，最多 31 天或 1000 条。导出记录项目、操作者和日期口径。缺少经核验的发布时间时，CSV 对应列留空。搜索截图不计入发布成功数。
+20. 运行监控与恢复演练。`GET /api/v1/monitoring?projectId=` 返回可执行队列积压与最老延迟、发布项状态分布、阻塞与待确认数量、渠道回调事件、创作任务失败率、账号与算粒状态及恢复累计。租户管理员可调用 `POST /api/v1/monitoring/recovery/drill`，对本租户执行租约恢复、等待重试重排队、渠道事件重放和尝试计数修复。`GET /api/v1/monitoring/recovery/verify` 核验本租户算粒总账、已确认作品数与尝试次数一致性。
+21. 渠道回调。`POST /api/v1/webhooks/channels/{channel}` 校验 `X-Signature`（SHA-256(secret + 原始报文)），缺少 `GEO_CHANNEL_WEBHOOK_SECRET` 时拒绝回调。报文须带 `eventId`、`itemId`、发送许可的 `businessKey` 和 `result`（`SUCCEEDED`、`FAILED` 或 `UNKNOWN`），可附平台确认的 `publishedAt`。渠道事件按稳定事件标识去重，归并时检查发送尝试和发布项状态。
 
 ### 3. 独立启动管理端
 
@@ -152,7 +154,7 @@ $env:GEO_TEST_DB_PASSWORD = 'geo_matrix_dev_2026'
 mvn -f backend/pom.xml test
 ```
 
-当前结果：117 项通过（单元 66、集成 51）。
+当前结果为 130 项通过（单元 68、集成 62）。
 
 ## 连接配置
 
@@ -168,6 +170,11 @@ mvn -f backend/pom.xml test
 | `GEO_TEXT_MODEL_PROVIDER`、`GEO_IMAGE_MODEL_PROVIDER` | 文本／图片模型实现，默认 `stub`（本地确定性替身） |
 | `GEO_GRAIN_PRICE_TITLE/TOPIC/DESCRIPTION/IMAGE` | 每单位算粒单价，默认 1/1/2/10 |
 | `GEO_CREATION_POLL_INTERVAL_MS` | Worker 轮询间隔，默认 2000 毫秒 |
+| `GEO_PUBLISH_LEASE_TTL_SECONDS` | 发布租约与发送许可有效期，默认 120 秒 |
+| `GEO_PUBLISH_MAX_ATTEMPTS` | 单发布项最大尝试次数，达到后明确失败，默认 3 |
+| `GEO_PUBLISH_RETRY_BACKOFF_SECONDS` | 失败后等待重试的退避秒数，默认 300 |
+| `GEO_PUBLISH_RECOVER_INTERVAL_MS` | 发布恢复扫描间隔，默认 15000 毫秒 |
+| `GEO_CHANNEL_WEBHOOK_SECRET` | 渠道回调验签密钥，用于校验 `X-Signature`，未配置时拒绝回调 |
 | `GEO_S3_ACCESS_KEY`、`GEO_S3_SECRET_KEY` | 本地 S3 服务的凭据。连接已有 S3 服务时使用有目标桶权限的专用凭据 |
 | `GEO_API_BIND`、`GEO_API_PORT` | API 默认监听地址为 `127.0.0.1`，端口为 `8080` |
 | `VITE_API_BASE_URL` | 前端 API 地址，支持含 `/api/v1` 的完整地址或同域路径。所有 `VITE_` 变量对浏览器公开 |

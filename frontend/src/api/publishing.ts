@@ -1,4 +1,4 @@
-import { request, requestCsv, requestZip } from './http'
+import { request, requestBinary, requestCsv, requestForm, requestZip } from './http'
 import { session } from '../stores/session'
 
 export interface PreviewCandidate {
@@ -78,8 +78,11 @@ export interface AttemptView {
   receiptUrl: string | null
   receiptNote: string | null
   error: string | null
+  eventId: string | null
+  channel: string | null
+  leaseEpoch: number | null
   startedAt: string
-  finishedAt: string
+  finishedAt: string | null
 }
 
 export interface RecordDetail {
@@ -100,9 +103,24 @@ export interface RecordDetail {
   attempts: number
   lastError: string | null
   finishedAt: string | null
+  publishedAt: string | null
   receiptUrl: string | null
   externalId: string | null
+  searchEvidenceCount: number
   purpose: string
+}
+
+export interface EvidenceView {
+  id: string
+  kind: string
+  keyword: string | null
+  channel: string | null
+  region: string | null
+  capturedAt: string | null
+  source: string
+  note: string | null
+  objectKey: string | null
+  createdAt: string
 }
 
 export interface RecordView {
@@ -125,6 +143,7 @@ export const publishStatusLabels: Record<string, string> = {
   PENDING: '待发布', MANUAL_REQUIRED: '待人工处理', RUNNING: '发布中',
   SUCCEEDED: '成功', FAILED: '失败', SKIPPED: '已跳过', CANCELED: '已取消',
   UNKNOWN: '待确认', BLOCKED: '阻塞', SUBMITTED: '已提交', RETRY_WAIT: '等待重试',
+  LEASED: '已认领', DISPATCHING: '正在提交',
 }
 
 export interface WorkbenchSummary {
@@ -160,9 +179,25 @@ export function exportDelivery(projectId: string, from: string, to: string, sign
 }
 
 export function submitReceipt(itemId: string, payload: {
-  result: string; receiptUrl?: string | null; note?: string | null; externalId?: string | null
+  result: string; receiptUrl?: string | null; note?: string | null; externalId?: string | null; publishedAt?: string | null
 }): Promise<RecordView> {
   return request<RecordView>(`/publish-items/${itemId}/receipt`, {
+    method: 'POST', token: session.token, body: payload,
+  })
+}
+
+export function batchReceipt(itemIds: string[], receipt: {
+  result: string; receiptUrl?: string | null; note?: string | null; externalId?: string | null; publishedAt?: string | null
+}): Promise<RecordView[]> {
+  return request<RecordView[]>('/publish-items/batch-receipt', {
+    method: 'POST', token: session.token, body: { itemIds, receipt },
+  })
+}
+
+export function reconcileItem(itemId: string, payload: {
+  conclusion: string; reason?: string | null; externalId?: string | null; receiptUrl?: string | null; publishedAt?: string | null
+}): Promise<RecordView> {
+  return request<RecordView>(`/publish-items/${itemId}/reconcile`, {
     method: 'POST', token: session.token, body: payload,
   })
 }
@@ -182,5 +217,23 @@ export function retryItem(itemId: string): Promise<RecordView> {
 export function skipItem(itemId: string): Promise<RecordView> {
   return request<RecordView>(`/publish-items/${itemId}/skip`, {
     method: 'POST', token: session.token, body: {},
+  })
+}
+
+export function listEvidence(itemId: string): Promise<EvidenceView[]> {
+  return request<EvidenceView[]>(`/publish-items/${itemId}/evidence`, { token: session.token })
+}
+
+export function downloadEvidence(evidenceId: string): Promise<Blob> {
+  return requestBinary(`/publish-evidence/${evidenceId}/download`, { token: session.token })
+}
+
+export function uploadEvidence(itemId: string, form: FormData): Promise<EvidenceView> {
+  return requestForm<EvidenceView>(`/publish-items/${itemId}/evidence`, form, { token: session.token })
+}
+
+export function deleteEvidence(evidenceId: string): Promise<{ deleted: boolean }> {
+  return request<{ deleted: boolean }>(`/publish-evidence/${evidenceId}`, {
+    method: 'DELETE', token: session.token,
   })
 }

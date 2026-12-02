@@ -64,4 +64,15 @@ public class GrainRepository {
                         rs.getString(9), rs.getTimestamp(10).toInstant()),
                 tenantId, limit);
     }
+
+    /** 按时间升序读取全量流水，供恢复演练复核余额。 */
+    public List<LedgerEntry> listLedgerAscending(String tenantId) {
+        return jdbc.query("SELECT id, business_key, action, amount, available_after, frozen_after, ref_type, "
+                        + "ref_id, CAST(detail AS CHAR), created_at FROM grain_ledger WHERE tenant_id = ? "
+                        + "ORDER BY seq",
+                (rs, rowNum) -> new LedgerEntry(rs.getString(1), rs.getString(2), rs.getString(3),
+                        rs.getLong(4), rs.getLong(5), rs.getLong(6), rs.getString(7), rs.getString(8),
+                        rs.getString(9), rs.getTimestamp(10).toInstant()),
+                tenantId);
+    }
 }

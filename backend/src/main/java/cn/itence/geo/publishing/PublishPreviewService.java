@@ -312,7 +312,8 @@ public class PublishPreviewService {
             }
             var item = new PreviewRepository.ItemRow(UUID.randomUUID().toString(), plan.tenantId(), plan.projectId(),
                     plan.id(), preview.id(), draft.id(), draft.revisionId(), draft.version(), candidate.accountId(),
-                    plan.contentType(), times.get(i), local, plan.timezone(), "PENDING");
+                    plan.contentType(), times.get(i), local, plan.timezone(), "PENDING", 0, null, null, null, null,
+                    null, null);
             previews.insertItem(item);
             created.add(new ConfirmedItem(item.id(), item.channelAccountId(), accounts.get(candidate.accountId()).displayName(),
                     item.draftId(), item.draftVersion(), item.scheduledAt(), local.format(LOCAL), item.status()));

@@ -100,14 +100,15 @@ public class PublishRecordQuery {
         counts.forEach((key, count) -> appendCsvRow(csv, key.get(0), key.get(1), count));
         csv.append("\r\n");
         appendCsvRow(csv, "发布项 ID", "计划", "用途", "来源", "稿件标题", "账号", "渠道", "状态", "计划时间",
-                "回执确认时间", "实际发布时间", "作品 ID", "发布凭证链接");
+                "回执确认时间", "实际发布时间", "作品 ID", "发布凭证链接", "搜索凭证数");
         for (ItemDetail row : rows) {
             appendCsvRow(csv, row.id(), row.planName(), "TRIAL".equals(row.purpose()) ? "试发" : "正式",
                     source(row), row.draftTitle(), row.accountName(), row.channel(), row.status(),
                     row.scheduledAt().atZone(zone).toOffsetDateTime(),
                     "SUCCEEDED".equals(row.status()) && row.finishedAt() != null
                             ? row.finishedAt().atZone(zone).toOffsetDateTime() : null,
-                    null, row.externalId(), row.receiptUrl());
+                    row.publishedAt() == null ? null : row.publishedAt().atZone(zone).toOffsetDateTime(),
+                    row.externalId(), row.receiptUrl(), row.searchEvidenceCount());
         }
         audit.record(new AuditRecorder.AuditEntry(operator.tenantId(), operator.memberId(), "delivery.export",
                 "client_project", project.id(), null, Map.of("from", from.toString(), "to", to.toString(),

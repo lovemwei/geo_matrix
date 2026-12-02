@@ -5,31 +5,38 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
+import org.springframework.core.io.InputStreamResource;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 import cn.itence.geo.common.auth.OperatorResolver;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
-/** 发布记录、人工回执、重试与跳过。 */
+/** 发布记录、人工回执、批量回执、对账、凭证与重试跳过。 */
 @RestController
 @RequestMapping("/api/v1")
 public class PublishRecordController {
@@ -51,7 +58,16 @@ public class PublishRecordController {
     public record ReceiptRequest(@NotBlank @Pattern(regexp = "^(SUCCEEDED|FAILED)$") String result,
                                  @Size(max = 1024) String receiptUrl,
                                  @Size(max = 500) String note,
-                                 @Size(max = 128) String externalId) {
+                                 @Size(max = 128) String externalId, Instant publishedAt) {
+    }
+
+    public record BatchReceiptRequest(@NotEmpty List<String> itemIds, @Valid @NotNull ReceiptRequest receipt) {
+    }
+
+    public record ReconcileRequest(@NotBlank @Pattern(regexp = "^(SUCCEEDED|FAILED)$") String conclusion,
+                                   @Size(max = 500) String reason,
+                                   @Size(max = 128) String externalId,
+                                   @Size(max = 1024) String receiptUrl, Instant publishedAt) {
     }
 
     public record ExportRequest(@NotBlank String projectId, @NotNull LocalDate from, @NotNull LocalDate to) {
@@ -111,7 +127,62 @@ public class PublishRecordController {
                                                       HttpServletRequest request) {
         return service.receipt(operators.require(request), id,
                 new PublishExecutionService.ReceiptCommand(body.result(), body.receiptUrl(), body.note(),
-                        body.externalId()));
+                        body.externalId(), body.publishedAt()));
+    }
+
+    @PostMapping("/publish-items/batch-receipt")
+    public List<PublishExecutionService.RecordView> batchReceipt(@Valid @RequestBody BatchReceiptRequest body,
+            HttpServletRequest request) {
+        var command = new PublishExecutionService.ReceiptCommand(body.receipt().result(), body.receipt().receiptUrl(),
+                body.receipt().note(), body.receipt().externalId(), body.receipt().publishedAt());
+        return service.batchReceipt(operators.require(request), body.itemIds(), command);
+    }
+
+    @PostMapping("/publish-items/{id}/reconcile")
+    public PublishExecutionService.RecordView reconcile(@PathVariable String id,
+            @Valid @RequestBody ReconcileRequest body, HttpServletRequest request) {
+        return service.reconcile(operators.require(request), id, body.conclusion(), body.reason(), body.externalId(),
+                body.receiptUrl(), body.publishedAt());
+    }
+
+    @PostMapping("/publish-items/{id}/evidence")
+    public PublishExecutionService.EvidenceView evidence(@PathVariable String id,
+            @RequestParam @Pattern(regexp = "^(SEARCH|PUBLISH_RECEIPT)$") String kind,
+            @RequestParam(required = false) @Size(max = 255) String keyword,
+            @RequestParam(required = false) @Size(max = 32) String channel,
+            @RequestParam(required = false) @Size(max = 64) String region,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant capturedAt,
+            @RequestParam(required = false) @Pattern(regexp = "^(MANUAL|PLATFORM)$") String source,
+            @RequestParam(required = false) @Size(max = 500) String note,
+            @RequestPart(required = false) MultipartFile screenshot,
+            HttpServletRequest request) throws IOException {
+        byte[] bytes = screenshot == null ? null : screenshot.getBytes();
+        return service.addEvidence(operators.require(request), id,
+                new PublishExecutionService.EvidenceInput(kind, keyword, channel, region, capturedAt,
+                        source == null ? "MANUAL" : source, note, bytes,
+                        screenshot == null ? null : screenshot.getContentType()));
+    }
+
+    @GetMapping("/publish-items/{id}/evidence")
+    public List<PublishExecutionService.EvidenceView> evidenceList(@PathVariable String id, HttpServletRequest request) {
+        return service.listEvidence(operators.require(request), id);
+    }
+
+    @GetMapping("/publish-evidence/{id}/download")
+    public ResponseEntity<InputStreamResource> downloadEvidence(@PathVariable String id,
+            HttpServletRequest request) {
+        var evidence = service.evidenceDownload(operators.require(request), id);
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        ContentDisposition.attachment().filename(evidence.filename()).build().toString())
+                .body(new InputStreamResource(evidence.stream()));
+    }
+
+    @DeleteMapping("/publish-evidence/{id}")
+    public Map<String, Object> deleteEvidence(@PathVariable String id, HttpServletRequest request) {
+        service.deleteEvidence(operators.require(request), id);
+        return Map.of("deleted", true);
     }
 
     @PostMapping("/publish-items/{id}/retry")

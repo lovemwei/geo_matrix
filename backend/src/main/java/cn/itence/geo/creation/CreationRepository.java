@@ -128,6 +128,17 @@ public class CreationRepository {
         return value == null ? 0 : value;
     }
 
+    /** 监控：租户内创作子任务总量。 */
+    public Long jobTotal(String tenantId) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM creation_job WHERE tenant_id = ?", Long.class, tenantId);
+    }
+
+    /** 监控：按状态统计创作子任务。 */
+    public Long jobCountByStatus(String tenantId, String status) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM creation_job WHERE tenant_id = ? AND status = ?",
+                Long.class, tenantId, status);
+    }
+
     public List<String> jobStatuses(String requestId) {
         return jdbc.query("SELECT status FROM creation_job WHERE request_id = ?",
                 (rs, rowNum) -> rs.getString(1), requestId);

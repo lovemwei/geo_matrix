@@ -9,8 +9,9 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * 发布执行器：只在 worker profile 运行，定时认领到点发布项并逐条执行。
- * 认领与执行分开事务：认领先落 RUNNING，避免同一项被两个 Worker 同时处理。
+ * 发布执行器：只在 worker profile 运行，定时认领到点发布项并逐条执行，
+ * 同时扫描过期租约、超时未归的发送项与到点的等待重试项。
+ * 认领与执行分开事务：认领先写入租约，避免同一项被两个 Worker 同时处理。
  */
 @Component
 @Profile("worker")
@@ -20,15 +21,18 @@ public class PublishExecutor {
     private static final int BATCH = 10;
 
     private final PublishExecutionService service;
+    private final ChannelEventReplayService replay;
 
-    public PublishExecutor(PublishExecutionService service) {
+    public PublishExecutor(PublishExecutionService service, ChannelEventReplayService replay) {
         this.service = service;
+        this.replay = replay;
     }
 
     @Scheduled(fixedDelayString = "${geo.publish.poll-interval-ms:2000}",
             initialDelayString = "${geo.publish.initial-delay-ms:4000}")
     public void tick() {
         try {
+            service.releaseExpiredLeases();
             List<PreviewRepository.ClaimedItem> claimed = service.claimBatch(BATCH);
             for (PreviewRepository.ClaimedItem item : claimed) {
                 service.execute(item);
@@ -38,6 +42,20 @@ public class PublishExecutor {
             }
         } catch (RuntimeException ex) {
             log.error("发布执行轮询失败", ex);
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${geo.publish.recover-interval-ms:15000}",
+            initialDelayString = "${geo.publish.recover-initial-delay-ms:10000}")
+    public void recover() {
+        try {
+            int handled = service.recoverExpired();
+            int replayed = replay.replay(null, 100);
+            if (handled > 0 || replayed > 0) {
+                log.info("发布恢复：租约与重试处理 {} 项，事件重放 {} 条", handled, replayed);
+            }
+        } catch (RuntimeException ex) {
+            log.error("发布恢复扫描失败", ex);
         }
     }
 }

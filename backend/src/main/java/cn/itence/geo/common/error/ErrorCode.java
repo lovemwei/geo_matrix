@@ -55,6 +55,15 @@ public enum ErrorCode {
     /** 账号当日额度不足以容纳本次确认。 */
     PUBLISH_QUOTA_INSUFFICIENT(HttpStatus.CONFLICT, "账号当日额度不足"),
 
+    /** 已发放发送许可但平台结果不明，发布项进入待确认，禁止自动重发。 */
+    REMOTE_RESULT_UNKNOWN(HttpStatus.CONFLICT, "平台回执缺失，发布项待确认"),
+
+    /** 平台明确拒绝，内容或账号不合规，需修订稿件或重建计划。 */
+    PUBLISH_RESULT_REJECTED(HttpStatus.BAD_REQUEST, "平台已明确拒绝发布"),
+
+    /** 发布项已提交或结果待确认，不能直接按未发布取消。 */
+    PUBLISH_ITEM_NOT_CANCELABLE(HttpStatus.CONFLICT, "发布项已提交或待确认，不能直接取消"),
+
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "服务内部错误");
 
     private final HttpStatus status;

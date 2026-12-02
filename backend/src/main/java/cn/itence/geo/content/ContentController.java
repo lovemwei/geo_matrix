@@ -24,10 +24,13 @@ import jakarta.validation.constraints.Size;
 public class ContentController {
 
     private final ContentService service;
+    private final ContentReviewAssistant reviewAssistant;
     private final OperatorResolver operators;
 
-    public ContentController(ContentService service, OperatorResolver operators) {
+    public ContentController(ContentService service, ContentReviewAssistant reviewAssistant,
+                             OperatorResolver operators) {
         this.service = service;
+        this.reviewAssistant = reviewAssistant;
         this.operators = operators;
     }
 
@@ -91,5 +94,13 @@ public class ContentController {
     public ContentService.DraftResponse review(@PathVariable String id, @Valid @RequestBody ReviewRequest body,
                                                HttpServletRequest request) {
         return service.review(operators.require(request), id, body.decision(), body.reason());
+    }
+
+    /** 审核辅助提示：品牌用名、城市主题、绝对化用语与来源检查，只提示不替代审核。 */
+    @GetMapping("/content-drafts/{id}/review-hints")
+    public List<ContentReviewAssistant.Hint> reviewHints(@PathVariable String id, HttpServletRequest request) {
+        var operator = operators.require(request);
+        var draft = service.detail(operator, id);
+        return reviewAssistant.hints(operator.tenantId(), draft.projectId(), id);
     }
 }

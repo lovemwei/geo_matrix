@@ -677,3 +677,67 @@ GitHub release 直链在当前网络被拦（连接中断/410），Docker 又不
 ## 2026-12-01 · 前端独立配置与部署
 
 - 管理端从开发、生产配置读取 `VITE_API_BASE_URL`。开发默认直连本机 API，生产可在构建时指定完整 API 地址，或使用同域反向代理。[开发配置](../frontend/.env.development) · [生产配置](../frontend/.env.production)
+
+## 2026-12-02 · 发布执行保障与交付补全（S3 执行器收口、S4 交付）
+
+### 数据（V13）
+
+- `publish_item` 增租约与发送许可：`lease_owner`、`lease_epoch`、`lease_expires_at`、`external_business_key`、`dispatched_at`、`published_at`、`retry_after`。
+- `publish_attempt` 增 `event_id`、`channel`、`lease_epoch`，唯一键 `(item_id, event_id)`；`finished_at` 允许为空以承载租约阶段。
+- 新增 `publish_evidence`（发布回执与搜索截图分开存放，含关键词、渠道、地区、采集时间、来源、截图对象键）与 `channel_event`（渠道事件按稳定标识去重）。
+
+### 执行保障
+
+- **原子认领**：`claimDue` 用 `FOR UPDATE OF i SKIP LOCKED` 锁发布项，写租约代数、过期时间并落一条 `LEASED` 尝试；多 Worker 不抢同一项。
+- **发送许可**：`beginDispatch` 在短事务内原子写 `DISPATCHING`、`external_business_key` 与 `dispatched_at`；投递在事务外执行，结果归并再入短事务，第三方调用不占事务。
+- **三态回执**：`DELIVERED / REJECTED / UNKNOWN`。明确拒绝按重试上限进入 `RETRY_WAIT`（退避后重新排队）或 `FAILED`；结果未知转 `UNKNOWN` 待确认，不自动重发。
+- **事件去重**：回执与回调按 `event_id` 唯一，重复或乱序回执只落一次；`reportSuccess` 更新本次租约尝试而非重复插入。
+- **恢复扫描**：Worker 定时释放无发送许可的过期租约、把超时未归的 `DISPATCHING` 转 `UNKNOWN`、到点 `RETRY_WAIT` 重新排队。
+- **对账**：`UNKNOWN` 项由审核人员核对平台作品后核为已发布或明确未发布，附理由与凭证，不直接重发。
+- **额度退回**：明确失败、跳过、取消时释放对应额度占用；`FAILED` 项不再占用时段。
+- **实际发布时间**：将平台回传或人工核验的时间写入 `published_at`，交付 CSV 与回执确认时间分列，缺失时留空。
+
+### 交付与审核辅助
+
+- 凭证接口：`POST /publish-items/{id}/evidence`（multipart，可带截图）登记搜索/回执凭证，`GET` 列表、`DELETE` 删除；发布记录页展示凭证数并弹窗管理。
+- 批量人工回执：`POST /publish-items/batch-receipt` 同一事务内对多条人工项应用同一结果。
+- 对账入口：`POST /publish-items/{id}/reconcile`，待确认项核为已发布或明确未发布。
+- 审核辅助：`GET /content-drafts/{id}/review-hints`，按企业知识库检查品牌用名、城市主题一致性、绝对化用语与证书案例来源，只提示不替代审核。
+
+### 验证
+
+- `mvn -f backend/pom.xml test` 覆盖执行保障集成 6 项（模拟成功的发布时间、未知结果对账与去重、过期租约释放重认领、超时转待确认、凭证上传与下载、批量回执）与审核辅助集成 2 项。
+- 前端 `npm run build`（vue-tsc + vite）通过，发布记录页接入凭证/批量回执/对账，稿件页接入审核提示。
+- 遗留：真实渠道适配、平台原生定时与终端执行仍未接入，当前仍由替身与人工交付承载。
+
+## 2026-12-02 · 运行监控、恢复演练与渠道申请材料
+
+### 数据（V14）
+
+- `grain_ledger` 增自增序号 `seq`，恢复演练按流水顺序复核算粒余额，避免依赖创建时间排序。
+
+### 运行可见性
+
+- 新增 `GET /api/v1/monitoring?projectId=`：可执行队列积压与最老延迟、发布项状态分布、阻塞与待确认数量、渠道回调事件（总数/已归并/待归并）、创作任务失败率、账号可用数与算粒可用/冻结、恢复累计（租约释放、超时转待确认、等待重试）。
+- 指标口径：队列积压只统计非人工模式且计划处于执行状态、已到点的待执行与等待重试项；最老延迟取这些项中最早的计划时点与当前时间的差。
+
+### 恢复演练与事件重放
+
+- `POST /api/v1/monitoring/recovery/drill` 执行一轮完整恢复：释放无发送许可的过期租约、把超时未归的 `DISPATCHING` 转 `UNKNOWN`、到点的 `RETRY_WAIT` 重新排队、重放未归并的渠道事件、把尝试次数对齐到实际最大尝试序号，返回各项处理数量与剩余事件数。
+- `GET /api/v1/monitoring/recovery/verify` 核验算粒总账（按 `seq` 顺序重放 GRANT/RESERVE/SETTLE/RELEASE 复核可用与冻结，与钱包比对）、已确认作品数、尝试次数与最大尝试序号一致性，不修改数据。
+- Worker 恢复轮次同时触发事件重放，单批 100 条，失败事件保留待下一轮。
+
+### 渠道回调
+
+- `POST /api/v1/webhooks/channels/{channel}` 要求配置 `GEO_CHANNEL_WEBHOOK_SECRET` 并验证 `X-Signature`（SHA-256(secret + 原始报文)）。事件按稳定标识去重后入库，归并时用 `businessKey` 匹配发送许可。
+
+### 渠道申请材料
+
+- 新增 [渠道能力表](./渠道能力表.md)：抖音、小红书、视频号逐能力填写，当前全部待验证，附填写口径与结论汇总。
+- 新增 [开放平台申请](./开放平台申请.md)：抖音优先的申请清单、主体材料、权限优先级、回调配置、测试账号要求、验证步骤与决策门影响。
+
+### 验证
+
+- `mvn -f backend/pom.xml test`：**129 项通过**（原 127 + 监控与恢复演练集成 2 项：监控指标、恢复演练处理租约/超时/重试并重放回调、核验算粒总账）。
+- 前端构建未受影响，未改动前端代码。
+- 遗留：监控告警阈值尚未按真实试点数据设定，先以接口与看板可见为主；渠道能力表的验证列待申请与实测回填。

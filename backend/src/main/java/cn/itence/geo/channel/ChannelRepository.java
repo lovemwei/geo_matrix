@@ -17,7 +17,8 @@ import org.springframework.stereotype.Component;
 public class ChannelRepository {
 
     private static final String RESERVED_ITEMS = " FROM publish_item WHERE tenant_id = ? AND project_id = ? "
-            + "AND scheduled_at >= ? AND scheduled_at < ? AND status NOT IN ('SKIPPED', 'CANCELED')";
+            + "AND scheduled_at >= ? AND scheduled_at < ? "
+            + "AND status NOT IN ('SKIPPED', 'CANCELED', 'FAILED')";
 
     private final JdbcTemplate jdbc;
 
@@ -87,6 +88,13 @@ public class ChannelRepository {
         List<String> rows = jdbc.query("SELECT timezone FROM tenant WHERE id = ?",
                 (rs, rowNum) -> rs.getString(1), tenantId);
         return rows.stream().findFirst().orElse("Asia/Shanghai");
+    }
+
+    /** 按发布项定位租户，供渠道回调接收使用。 */
+    public Optional<String> tenantIdOfItem(String itemId, String channel) {
+        return jdbc.query("SELECT i.tenant_id FROM publish_item i JOIN channel_account a ON a.id = i.channel_account_id "
+                        + "AND a.tenant_id = i.tenant_id AND a.project_id = i.project_id WHERE i.id = ? AND a.channel = ?",
+                (rs, rowNum) -> rs.getString(1), itemId, channel).stream().findFirst();
     }
 
     public void insertBucket(String id, String tenantId, String projectId, String accountId, int dailyLimit,

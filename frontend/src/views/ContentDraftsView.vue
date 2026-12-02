@@ -68,6 +68,16 @@ const versions = ref<Revision[]>([])
 const reviewVisible = ref(false)
 const reviewTarget = ref<{ draft: Draft; revision: Revision } | null>(null)
 const reviewForm = reactive({ decision: 'APPROVED', reason: '' })
+const hintsVisible = ref(false)
+const hintTarget = ref<Draft | null>(null)
+const hints = ref<Hint[]>([])
+
+interface Hint {
+  code: string
+  level: string
+  message: string
+  field: string
+}
 
 const form = reactive({
   title: '',
@@ -233,6 +243,17 @@ function mediaName(id: string): string {
   return media.value.find((item) => item.id === id)?.originalName ?? id.slice(0, 8)
 }
 
+async function openHints(draft: Draft) {
+  hintTarget.value = draft
+  try {
+    hints.value = await request<Hint[]>(`/content-drafts/${draft.id}/review-hints`, { token: session.token })
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+    return
+  }
+  hintsVisible.value = true
+}
+
 onMounted(refresh)
 </script>
 
@@ -290,6 +311,7 @@ onMounted(refresh)
           <el-button v-if="canEditPlans && row.status !== 'ARCHIVED'" link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button v-if="canEditPlans && ['DRAFT', 'REJECTED'].includes(row.status)" link type="primary"
                      @click="submit(row)">提交审核</el-button>
+          <el-button link type="primary" @click="openHints(row)">审核提示</el-button>
           <el-button v-if="canReview && row.status === 'IN_REVIEW'" link type="success" @click="openReview(row)">审核</el-button>
           <el-button v-if="canEditPlans && row.status !== 'ARCHIVED'" link type="danger" @click="archive(row)">归档</el-button>
         </template>
@@ -360,6 +382,21 @@ onMounted(refresh)
     <template #footer>
       <el-button @click="reviewVisible = false">取消</el-button>
       <el-button type="primary" @click="submitReview">提交审核结论</el-button>
+    </template>
+  </el-dialog>
+
+  <el-dialog v-model="hintsVisible" title="审核辅助提示" width="560px">
+    <p class="page-hint">依据企业知识库给出提示，只做提示，不替代人工审核。</p>
+    <el-empty v-if="hints.length === 0" description="未发现需要提示的项" />
+    <div v-for="hint in hints" :key="hint.code" class="revision-card">
+      <div class="revision-head">
+        <el-tag size="small" :type="hint.level === 'warning' ? 'danger' : 'info'">{{ hint.code }}</el-tag>
+        <span class="cell-sub">{{ hint.field }}</span>
+      </div>
+      <div class="cell-sub">{{ hint.message }}</div>
+    </div>
+    <template #footer>
+      <el-button @click="hintsVisible = false">关闭</el-button>
     </template>
   </el-dialog>
 </template>

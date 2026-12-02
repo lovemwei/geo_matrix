@@ -30,7 +30,8 @@ import cn.itence.geo.support.DbCleaner;
  * 直接调用执行服务，不依赖 worker profile 的定时任务。
  */
 @EnabledIf("dbConfigured")
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "geo.publish.max-attempts=1")
 class PublishExecutionIntegrationTest {
 
     static boolean dbConfigured() {
