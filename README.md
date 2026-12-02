@@ -1,0 +1,176 @@
+# GEO 智推矩阵
+
+当前推进 S3 执行保障与 S4 工作台及交付。管理端已有客户与账号管理、素材和文本资源、知识库与提示词、AI 创作及算粒、稿件审核、资源组稿和周期排期。发布计划支持暂停、恢复和停止，人工交付可下载素材包并登记回执。工作台支持按租户日期查看发布概况，发布记录支持导出客户交付 CSV。API 与 Worker 使用同一个 Spring Boot JAR，按 profile 分进程启动。开发和测试使用本机 MySQL 8.0.35 和 S3 兼容存储，全程不使用 Docker。 [开发设计文档](./doc/GEO智推矩阵开发设计文档.md) · [计划完成记录](./doc/GEO智推矩阵计划完成记录.md) · [变更记录](./doc/GEO智推矩阵变更记录.md)
+
+## 本地启动
+
+前端使用 Node.js 22.12+（或 20.19+ 的 20.x），可单独执行第 3 步。后端使用 JDK 17、Maven 3.6.3 或更高版本及本机 MySQL 8.0.35（InnoDB）。以下示例使用 PowerShell 7.1 或更高版本，从仓库根目录执行。
+
+### 1. 连接现有 MySQL
+
+默认连接本机 `127.0.0.1:3306` 的 `geo_matrix` 数据库。使用已获授权的项目账号，API 和 Worker 进程需继承相同的连接配置。数据库名或地址不同时设置 `GEO_DB_URL`。应用使用 UTC 会话时区，启动时不创建数据库或业务表。
+
+首次初始化时，在本机 MySQL 连接中使用具有建库权限的账号执行：
+
+```sql
+CREATE DATABASE IF NOT EXISTS geo_matrix
+  CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+```
+
+```powershell
+$env:GEO_DB_USER = Read-Host 'MySQL 项目用户名'
+$env:GEO_DB_PASSWORD = Read-Host 'MySQL 项目密码' -MaskInput
+```
+
+#### 本地 S3 兼容存储（不使用 Docker）
+
+开发环境用 s3proxy 提供 S3 API（数据落在本地目录），API 侧照常配置 `GEO_S3_*`：
+
+```powershell
+pwsh -File scripts/dev-s3.ps1 start     # http://127.0.0.1:19000，凭据 geo / geo-matrix-dev-secret
+pwsh -File scripts/dev-s3.ps1 status
+pwsh -File scripts/dev-s3.ps1 stop
+```
+
+启动 API 时带上对应变量；桶由 API 启动时幂等创建（`geo.storage.ensure-bucket` 可关）：
+
+```powershell
+$env:GEO_S3_ENDPOINT = 'http://127.0.0.1:19000'
+$env:GEO_S3_ACCESS_KEY = 'geo'
+$env:GEO_S3_SECRET_KEY = 'geo-matrix-dev-secret'
+$env:GEO_S3_BUCKET = 'geo-media'
+```
+
+使用已有 S3 服务时，按下表设置地址、桶和凭据。未配置 S3 时，工作台会显示对象存储“待配置”，就绪接口返回 HTTP 503，可单独查看 `components.db.status` 核对数据库连接。
+
+#### 开发用独立 MySQL 实例（不使用 Docker）
+
+系统已有 3306 实例的凭据不在仓库内。开发与测试可以另起一份独立实例，与 3306 互不影响：
+
+```powershell
+pwsh -File scripts/dev-mysql.ps1 start     # 初始化并启动 127.0.0.1:3307，建 geo_matrix / geo_matrix_test 与账号
+pwsh -File scripts/dev-mysql.ps1 status    # 查看端口、进程与库
+pwsh -File scripts/dev-mysql.ps1 stop      # 正常关闭
+```
+
+脚本使用 `D:\java\mysql-8.0.35-winx64` 的二进制，数据目录固定在 `D:\Work\iTence\GEO-matrix-local\mysql`（**必须是纯 ASCII 路径**：mysqld 以 ANSI 参数解析 `--datadir`，含中文会被截断）。默认账号 `geo_matrix` / `geo_matrix_dev_2026`，仅限本机开发。使用该实例时设置：
+
+```powershell
+$env:GEO_DB_URL = 'jdbc:mysql://127.0.0.1:3307/geo_matrix'
+$env:GEO_DB_USER = 'geo_matrix'
+$env:GEO_DB_PASSWORD = 'geo_matrix_dev_2026'
+```
+
+### 2. 启动 API 与 Worker
+
+启动时默认通过 Flyway 执行 V1 至 V12 的数据库迁移，项目账号需对 `geo_matrix` 具建表权限。数据库不可用时进程启动失败；仅做连通性诊断可设置 `GEO_DB_MIGRATE=false` 跳过迁移。
+
+```powershell
+mvn -f backend/pom.xml package
+java -jar backend/target/geo-matrix-0.1.0-SNAPSHOT.jar --spring.profiles.active=api
+```
+
+在具有相同连接配置的另一终端启动 Worker。它以无 Web 端口的后台进程运行，Spring 定时任务调度仅在 `worker` profile 启用；AI 创作的子任务由此进程认领，未启动时请求会停在「待处理」。
+
+```powershell
+java -jar backend/target/geo-matrix-0.1.0-SNAPSHOT.jar --spring.profiles.active=worker
+```
+
+API 默认监听 `127.0.0.1:8080`。存活探针检查 API 进程，就绪探针检查数据库连接和已配置桶的可访问性。依赖不可用时，就绪接口返回 HTTP 503 和各组件的状态。
+
+```powershell
+curl.exe -s http://127.0.0.1:8080/api/v1/health/liveness
+curl.exe -s http://127.0.0.1:8080/api/v1/health/readiness
+```
+
+OpenAPI 文档在 `/v3/api-docs`，接口调试页在 [Swagger UI](http://127.0.0.1:8080/swagger-ui.html)。`/api/v1/**` 的 POST、PUT、PATCH 请求携带 `Idempotency-Key` 请求头时启用幂等：同键同请求返回原结果，同键不同内容返回 409。
+
+### 调用流程（已连接 MySQL 后）
+
+1. 初始化首个租户与管理员（仅可执行一次）：`POST /api/v1/auth/bootstrap`，请求体含 `tenantName`、`adminUsername`、`adminPassword`（至少 8 位）、`adminDisplayName`。
+2. 登录：`POST /api/v1/auth/login`，响应含 Bearer 令牌（默认 12 小时）。后续请求携带 `Authorization: Bearer <token>`。
+3. 管理员创建成员：`POST /api/v1/tenants/{tenantId}/members`（角色 ADMIN/OPERATOR/REVIEWER）。
+4. 创建客户项目并分配成员：`POST /api/v1/projects`，成员 `role` 为 OPERATOR/REVIEWER。
+5. 访问隔离：非成员与跨租户访问项目统一返回 404；管理动作身份不符返回 403；未登录返回 401。
+6. 企业知识库：`GET|POST /api/v1/projects/{projectId}/knowledge-bases` 建库，`POST /api/v1/knowledge-bases/{id}/versions` 追加版本（未传字段保留原值），`GET /api/v1/knowledge-bases/{id}/versions` 查历史，`PATCH /api/v1/knowledge-bases/{id}` 设默认或归档；项目内默认库唯一。
+7. 提示词模板：`GET /api/v1/prompt-templates?projectId=&type=` 同时返回系统模板与项目模板；`POST /api/v1/prompt-templates` 建项目模板，`POST /{id}/versions` 追加版本（系统模板 403），`POST /{id}/copy` 复制为项目模板。
+8. AI 一键创作。`POST /api/v1/creation-requests/quote` 估算，`POST /api/v1/creation-requests` 提交后固定知识库和提示词版本并预占算粒。提交可按类型传 `promptVersions`（`templateId`、`version`），各缺省类型使用系统模板。`GET /api/v1/creation-requests/{id}` 查看进度和版本，`POST /api/v1/creation-jobs/{id}/retry` 补跑。Worker 需单独以 `worker` profile 启动。
+9. 矩阵账号：`POST /api/v1/channel-accounts/manual` 登记发布目标（自动建当日额度桶），`GET /api/v1/channel-accounts?projectId=&channel=&groupId=` 列表，`PATCH /api/v1/channel-accounts/{id}` 改发布开关／上限，`POST /api/v1/channel-accounts/{id}/revoke` 撤销授权，`GET /api/v1/channel-accounts/{id}/quota` 看当日额度；分组用 `GET|POST /api/v1/account-groups` 与 `PUT /api/v1/account-groups/{id}/members`（带版本校验）。
+10. 稿件与审核。`POST /api/v1/content-drafts` 建稿，`POST /api/v1/content-drafts/{id}/revisions` 保存新版本，`POST /api/v1/content-drafts/{id}/submit` 提交审核，`POST /api/v1/content-revisions/{id}/review` 通过或退回。退回必填理由，限项目审核人员或租户管理员操作。
+11. 预览与确认。`POST /api/v1/publish-plans/{id}/preview` 展开时点、账号与内容，并返回容量和冲突。`GET /api/v1/publish-plans/{id}/previews/{previewId}/candidates?offset=0&limit=50` 分页读取冻结候选。`POST /api/v1/publish-previews/{id}/confirm` 接收 `planRevision` 和 `acceptedSkippedCandidateIds`，跳过项使用预览中的 `index`。资源组稿由审核人员或租户管理员确认。账号日额度按租户时区的计划日统计。确认支持 `Idempotency-Key` 重放。
+12. 发布执行。Worker 通过本地替身投递自动发布项。`GET /api/v1/publish-records?projectId=&status=MANUAL_REQUIRED&contentType=` 筛选已到点的人工待办。`GET /api/v1/publish-items/{id}/materials` 下载排期版本的文案和有序原件 ZIP。`POST /api/v1/publish-items/{id}/receipt` 登记人工回执，已发布须填 `externalId` 或 `receiptUrl`，未发布须填 `note`。`POST .../retry` 重试，`POST .../skip` 跳过。
+13. 素材派生：`POST /api/v1/media-assets/{id}/variants` 生成/重算缩略图与压缩版，`GET .../variants` 看规格，`GET .../download?kind=ORIGINAL|THUMBNAIL|COMPRESSED` 取签名地址，`GET .../thumbnail` 内联缩略图。
+14. 文本资源与算粒：`GET|POST /api/v1/text-resources`、`PATCH /api/v1/text-resources/{id}`、`GET|POST /api/v1/resource-groups`、`GET /api/v1/grain-wallet`、`GET /api/v1/grain-wallet/ledger`、`POST /api/v1/grain-wallet/grant`（演示充值，仅管理员）。
+15. 素材入库：`POST /api/v1/media-assets/uploads`（项目、文件名、类型、大小）拿签名地址 → 直传 PUT → `POST /api/v1/media-assets/uploads/{id}/complete` 校验入库；未配桶 CORS 时用 `POST /api/v1/media-assets/{id}/content`（multipart）经 API 中转。列表 `GET /api/v1/media-assets?projectId=...`，归组/归档 `PATCH /api/v1/media-assets/{id}`，分组 `GET|POST /api/v1/media-groups`。
+16. 发布计划草稿：`POST /api/v1/publish-plans`（项目、任务名、用途、内容类型、执行方式、时区、排期、候选选择）→ `PATCH /api/v1/publish-plans/{id}`（必须带 `planRevision`，每次修改递增版本并写入不可变快照；版本过期返回 409 `PLAN_REVISION_STALE`）→ `GET /api/v1/publish-plans?projectId=...` 与 `GET /api/v1/publish-plans/{id}/versions`。草稿维护限租户管理员或该项目运营人员，审核人员只读。
+17. 计划控制。项目审核人员或租户管理员可调用 `POST /api/v1/publish-plans/{id}/pause`、`/resume` 和 `/stop`。停止取消尚未开始的项，保留已到期的人工回执入口以及已提交或待确认的自动项。
+18. 工作台。 `GET /api/v1/workbench?projectId=&date=YYYY-MM-DD` 按租户时区汇总发布记录，省略日期时使用租户当天。发布成功按回执确认日期统计，其余状态按计划日期统计。模拟成功和待确认分别显示，试发有单独标记。点击工作台卡片进入相同日期和分类的明细；`GET /api/v1/publish-records` 新增可选的 `date`、`bucket`、`limit` 和 `beforeId`，后续页用上一页最后一条的发布项 ID 作为 `beforeId`。
+19. 交付导出。项目审核与发布人员或租户管理员可调用 `POST /api/v1/delivery-exports`，提交 `projectId`、`from` 和 `to`（两端含当天）。CSV 包含状态计数、稿件、账号、回执确认时间、作品 ID 和发布凭证链接，最多 31 天或 1000 条。导出记录项目、操作者和日期口径。现有回执仅保存确认时间，CSV 的实际发布时间留空。
+
+### 3. 独立启动管理端
+
+```powershell
+cd frontend
+npm ci
+npm run dev
+```
+
+打开[本地工作台](http://127.0.0.1:5173/workbench)。默认由浏览器从前端端口 `5173` 直接请求 `http://127.0.0.1:8080/api/v1`。开发配置在 [frontend/.env.development](./frontend/.env.development)。本机覆盖值可写入同目录的 `.env.development.local`，修改后重启 Vite。
+
+### 分开部署前端和 API
+
+1. 在前端目录的 `.env.production.local` 或构建环境中设置 `VITE_API_BASE_URL`，值为浏览器可访问的 API 完整地址，包含 `/api/v1`。生产默认值为 `/api/v1`，适用于由站点反向代理转发 API 的部署。[生产配置](./frontend/.env.production)
+2. 在前端目录执行 `npm ci` 和 `npm run build`，将生成的 `dist/` 部署到静态站点，并将前端路由回退到 `index.html`。API 地址在构建时写入产物，修改后需重新构建。
+3. 独立域名或端口部署时，在 API 进程设置 `GEO_CORS_ALLOWED_ORIGINS` 为前端站点的来源（协议、主机及非默认端口），多个来源用逗号分隔，修改后重启 API。前端使用浏览器可访问的 API 地址，后端监听地址由 `GEO_API_BIND` 控制。
+
+## 目录与模块
+
+| 位置 | 职责 |
+| --- | --- |
+| `frontend/src/` | Vue 3、TypeScript、Element Plus 管理端，含路由、工作台和健康接口调用 |
+| `backend/src/main/java/cn/itence/geo/` | `project` 租户、成员、客户项目与访问权限（已交付），`publishing` 发布计划草稿与版本（已交付），`creation` 创作与费用、`media` 媒体、`content` 稿件、`channel` 渠道、`delivery` 交付按模块排期 |
+| `frontend/src/views/` | 工作台、登录与初始化、客户项目、成员管理、发布计划（含预览/确认）、发布记录（尝试/回执/重试）、素材库（含预览/下载/派生）、企业知识库、提示词管理、AI 一键创作、创作历史、算粒明细、文本资源、矩阵账号、稿件与审核、模块规划占位页 |
+| `frontend/src/layout/` | 若依式后台布局（侧栏、导航、标签页、内容区）；`menu.ts` 按复刻方案复原原站目录，未实现模块指向规划占位页 |
+| `scripts/dev-mysql.ps1` | 本地开发用 MySQL 8.0.35 独立实例（启动、停止、状态），不使用 Docker |
+| `scripts/dev-s3.ps1` | 本地开发用 S3 兼容存储 s3proxy（启动、停止、状态），不使用 Docker |
+| `backend/src/main/java/cn/itence/geo/common/` | 统一错误码、登录身份（`auth`）、`Idempotency-Key` 幂等处理、审计日志等横切基础设施 |
+| `backend/src/main/resources/` | API 与 Worker 的共享配置、Worker 进程配置、数据库迁移脚本 |
+| `compose.yaml` | 可选的本地 SeaweedFS。需要本地媒体桶时，设置 S3 凭据后执行 `docker compose --profile local-storage up -d storage` |
+
+## 测试
+
+```powershell
+mvn -f backend/pom.xml test
+```
+
+单元测试直接运行。集成测试（幂等与审计 9 项、计划草稿与权限 8 项、媒体入库 4 项、媒体派生 3 项、视频规格 1 项、知识库与提示词 5 项、创作链路 3 项、渠道账号 4 项、稿件与审核 4 项、预览与确认 6 项、发布执行 4 项）需要真实 MySQL 8.0.35 与 S3 兼容存储（本项目不使用 Docker）：预先创建测试库并起好 S3 后设置 `GEO_TEST_DB_*` 与 `GEO_S3_*`，任一未配置时自动跳过（幂等测试键带运行前缀；计划与媒体测试在每个用例前清空组织类数据）。
+
+```powershell
+$env:GEO_TEST_DB_URL = 'jdbc:mysql://127.0.0.1:3307/geo_matrix_test'
+$env:GEO_TEST_DB_USER = 'geo_matrix'
+$env:GEO_TEST_DB_PASSWORD = 'geo_matrix_dev_2026'
+mvn -f backend/pom.xml test
+```
+
+当前结果：117 项通过（单元 66、集成 51）。
+
+## 连接配置
+
+| 环境变量 | 默认值或用途 |
+| --- | --- |
+| `GEO_DB_URL` | `jdbc:mysql://127.0.0.1:3306/geo_matrix` |
+| `GEO_DB_USER`、`GEO_DB_PASSWORD` | 默认数据库用户为 `geo_matrix`，密码由运行环境提供 |
+| `GEO_DB_MIGRATE` | 默认 `true`，启动时执行 Flyway 迁移；设为 `false` 跳过迁移（用于数据库不可用时的连通性诊断） |
+| `GEO_S3_ENDPOINT`、`GEO_S3_BUCKET` | `http://127.0.0.1:19000`、`geo-media` |
+| `GEO_STORAGE_UPLOAD_TTL_MINUTES`、`GEO_STORAGE_ENSURE_BUCKET` | 预签名有效期（默认 15 分钟）、启动时幂等建桶（默认 `true`） |
+| `GEO_MEDIA_MAX_IMAGE_BYTES`、`GEO_MEDIA_MAX_VIDEO_BYTES` | 图片 15MB、视频 200MB 入库上限 |
+| `GEO_MEDIA_MAX_VIDEO_DURATION_SECONDS` | 视频时长上限（能解析出时长时校验），默认 300 秒 |
+| `GEO_TEXT_MODEL_PROVIDER`、`GEO_IMAGE_MODEL_PROVIDER` | 文本／图片模型实现，默认 `stub`（本地确定性替身） |
+| `GEO_GRAIN_PRICE_TITLE/TOPIC/DESCRIPTION/IMAGE` | 每单位算粒单价，默认 1/1/2/10 |
+| `GEO_CREATION_POLL_INTERVAL_MS` | Worker 轮询间隔，默认 2000 毫秒 |
+| `GEO_S3_ACCESS_KEY`、`GEO_S3_SECRET_KEY` | 本地 S3 服务的凭据。连接已有 S3 服务时使用有目标桶权限的专用凭据 |
+| `GEO_API_BIND`、`GEO_API_PORT` | API 默认监听地址为 `127.0.0.1`，端口为 `8080` |
+| `VITE_API_BASE_URL` | 前端 API 地址，支持含 `/api/v1` 的完整地址或同域路径。所有 `VITE_` 变量对浏览器公开 |
+| `GEO_API_ORIGIN` | 前端开发环境的 API 来源，默认使用本机的 `GEO_API_PORT`（默认 `8080`）。将 `VITE_API_BASE_URL` 设为 `/api/v1` 时，Vite 开发代理使用此上游 |
+| `GEO_CORS_ALLOWED_ORIGINS` | API 接受的浏览器来源，默认 `http://127.0.0.1:5173,http://localhost:5173` |
+

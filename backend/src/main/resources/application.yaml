@@ -1,0 +1,83 @@
+spring:
+  application:
+    name: geo-matrix
+  profiles:
+    default: api
+  datasource:
+    url: ${GEO_DB_URL:jdbc:mysql://127.0.0.1:3306/geo_matrix}
+    username: ${GEO_DB_USER:geo_matrix}
+    password: ${GEO_DB_PASSWORD:}
+    hikari:
+      minimum-idle: 0
+      initialization-fail-timeout: -1
+      connection-timeout: 3000
+      data-source-properties:
+        connectionTimeZone: "+00:00"
+        forceConnectionTimeZoneToSession: true
+  servlet:
+    multipart:
+      max-file-size: 210MB
+      max-request-size: 220MB
+  sql:
+    init:
+      mode: never
+  flyway:
+    enabled: ${GEO_DB_MIGRATE:true}
+    locations: classpath:db/migration
+
+server:
+  address: ${GEO_API_BIND:127.0.0.1}
+  port: ${GEO_API_PORT:8080}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+
+geo:
+  web:
+    allowed-origins: ${GEO_CORS_ALLOWED_ORIGINS:http://127.0.0.1:5173,http://localhost:5173}
+  idempotency:
+    in-progress-timeout-seconds: 600
+  storage:
+    endpoint: ${GEO_S3_ENDPOINT:http://127.0.0.1:19000}
+    bucket: ${GEO_S3_BUCKET:geo-media}
+    upload-ttl-minutes: ${GEO_STORAGE_UPLOAD_TTL_MINUTES:15}
+    ensure-bucket: ${GEO_STORAGE_ENSURE_BUCKET:true}
+  media:
+    max-image-bytes: ${GEO_MEDIA_MAX_IMAGE_BYTES:15728640}
+    max-video-bytes: ${GEO_MEDIA_MAX_VIDEO_BYTES:209715200}
+  model:
+    text-provider: ${GEO_TEXT_MODEL_PROVIDER:stub}
+    image-provider: ${GEO_IMAGE_MODEL_PROVIDER:stub}
+  grain:
+    prices:
+      title: ${GEO_GRAIN_PRICE_TITLE:1}
+      topic: ${GEO_GRAIN_PRICE_TOPIC:1}
+      description: ${GEO_GRAIN_PRICE_DESCRIPTION:2}
+      image: ${GEO_GRAIN_PRICE_IMAGE:10}
+  publish:
+    # 发布通道：本地替身，接真实平台时替换实现
+    provider: stub
+    poll-interval-ms: 2000
+    initial-delay-ms: 4000
+  creation:
+    poll-interval-ms: ${GEO_CREATION_POLL_INTERVAL_MS:2000}
+    initial-delay-ms: ${GEO_CREATION_INITIAL_DELAY_MS:3000}
+
+management:
+  endpoints:
+    web:
+      base-path: /api/v1
+      discovery:
+        enabled: false
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+      group:
+        readiness:
+          include: readinessState,db,objectStorage
+          show-components: always

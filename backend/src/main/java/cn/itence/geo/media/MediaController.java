@@ -1,0 +1,135 @@
+package cn.itence.geo.media;
+
+import java.util.List;
+
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+
+import cn.itence.geo.common.auth.OperatorResolver;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
+
+/** 素材与分组接口。上传分两步：先登记并取签名地址，直传完成后再校验入库。 */
+@RestController
+@RequestMapping("/api/v1")
+public class MediaController {
+
+    private final MediaService service;
+    private final OperatorResolver operators;
+
+    public MediaController(MediaService service, OperatorResolver operators) {
+        this.service = service;
+        this.operators = operators;
+    }
+
+    public record CreateUploadRequest(
+            @NotBlank String projectId,
+            @NotBlank @Size(max = 255) String fileName,
+            @NotBlank String contentType,
+            @Positive long sizeBytes) {
+    }
+
+    public record CompleteUploadRequest(@Size(max = 64) String checksum) {
+    }
+
+    public record UpdateAssetRequest(@Size(max = 36) String groupId, Boolean archive) {
+    }
+
+    public record CreateGroupRequest(@NotBlank String projectId, @NotBlank @Size(max = 64) String name) {
+    }
+
+    @PostMapping("/media-assets/uploads")
+    public ResponseEntity<MediaService.UploadTicket> createUpload(@Valid @RequestBody CreateUploadRequest request,
+                                                                  HttpServletRequest httpRequest) {
+        MediaService.UploadTicket ticket = service.createUpload(operators.require(httpRequest),
+                request.projectId(), request.fileName(), request.contentType(), request.sizeBytes());
+        return ResponseEntity.status(201).body(ticket);
+    }
+
+    @PostMapping("/media-assets/uploads/{id}/complete")
+    public MediaService.AssetResponse complete(@PathVariable String id,
+                                               @RequestBody(required = false) CompleteUploadRequest request,
+                                               HttpServletRequest httpRequest) {
+        return service.complete(operators.require(httpRequest), id,
+                request == null ? null : request.checksum());
+    }
+
+    /** 经 API 中转上传，避开桶跨域配置；与直传共用同一校验。 */
+    @PostMapping(value = "/media-assets/{id}/content", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public MediaService.AssetResponse uploadContent(@PathVariable String id,
+                                                    @RequestPart("file") MultipartFile file,
+                                                    HttpServletRequest httpRequest) {
+        return service.uploadDirect(operators.require(httpRequest), id, file);
+    }
+
+    @PostMapping("/media-assets/{id}/variants")
+    public List<MediaService.VariantResponse> regenerateVariants(@PathVariable String id,
+                                                                 HttpServletRequest request) {
+        return service.regenerateVariants(operators.require(request), id);
+    }
+
+    @GetMapping("/media-assets/{id}/variants")
+    public List<MediaService.VariantResponse> variants(@PathVariable String id, HttpServletRequest request) {
+        return service.listVariants(operators.require(request), id);
+    }
+
+    @GetMapping("/media-assets/{id}/download")
+    public MediaService.DownloadLink download(@PathVariable String id,
+                                              @RequestParam(required = false) String kind,
+                                              HttpServletRequest request) {
+        return service.downloadUrl(operators.require(request), id, kind);
+    }
+
+    /** 缩略图字节：列表与组稿预览直接内联显示，不走跨域直连桶。 */
+    @GetMapping("/media-assets/{id}/thumbnail")
+    public ResponseEntity<byte[]> thumbnail(@PathVariable String id, HttpServletRequest request) {
+        MediaService.Thumbnail thumbnail = service.thumbnail(operators.require(request), id);
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(thumbnail.contentType()))
+                .header("Cache-Control", "private, max-age=300")
+                .body(thumbnail.bytes());
+    }
+
+    @GetMapping("/media-assets")
+    public List<MediaService.AssetResponse> list(@RequestParam String projectId,
+                                                 @RequestParam(required = false) String status,
+                                                 @RequestParam(required = false) String groupId,
+                                                 @RequestParam(required = false) String source,
+                                                 HttpServletRequest request) {
+        return service.list(operators.require(request), projectId, status, groupId, source);
+    }
+
+    @PatchMapping("/media-assets/{id}")
+    public MediaService.AssetResponse update(@PathVariable String id,
+                                             @RequestBody UpdateAssetRequest request,
+                                             HttpServletRequest httpRequest) {
+        return service.update(operators.require(httpRequest), id, request.groupId(),
+                Boolean.TRUE.equals(request.archive()));
+    }
+
+    @GetMapping("/media-groups")
+    public List<MediaService.GroupResponse> listGroups(@RequestParam String projectId,
+                                                       HttpServletRequest request) {
+        return service.listGroups(operators.require(request), projectId);
+    }
+
+    @PostMapping("/media-groups")
+    public ResponseEntity<MediaService.GroupResponse> createGroup(@Valid @RequestBody CreateGroupRequest request,
+                                                                  HttpServletRequest httpRequest) {
+        return ResponseEntity.status(201).body(service.createGroup(operators.require(httpRequest),
+                request.projectId(), request.name()));
+    }
+}

@@ -1,0 +1,12 @@
+node_modules/
+dist/
+target/
+.env
+.env.*
+!/frontend/.env.development
+!/frontend/.env.production
+*.log
+.local/
+.idea/
+*.iml
+.workbuddy/
