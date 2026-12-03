@@ -29,12 +29,14 @@ public class ChannelRepository {
     public void insertAccount(ChannelAccount account) {
         jdbc.update("INSERT INTO channel_account (id, tenant_id, project_id, channel, account_identifier, "
                         + "display_name, home_url, source, auth_status, publish_enabled, daily_limit, last_sync_at, "
-                        + "status, created_by, created_at, updated_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)",
+                        + "status, auth_token_ref, auth_expires_at, auth_provider, created_by, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)",
                 account.id(), account.tenantId(), account.projectId(), account.channel(),
                 account.accountIdentifier(), account.displayName(), account.homeUrl(), account.source(),
                 account.authStatus(), account.publishEnabled() ? 1 : 0, account.dailyLimit(), account.status(),
-                account.createdBy(), Timestamp.from(account.createdAt()),
+                account.authTokenRef(),
+                account.authExpiresAt() == null ? null : Timestamp.from(account.authExpiresAt()),
+                account.authProvider(), account.createdBy(), Timestamp.from(account.createdAt()),
                 account.updatedAt() == null ? null : Timestamp.from(account.updatedAt()));
     }
 
@@ -82,6 +84,21 @@ public class ChannelRepository {
                         + "status = COALESCE(?, status), updated_at = ? WHERE id = ?",
                 displayName, homeUrl, publishEnabled == null ? null : (publishEnabled ? 1 : 0), dailyLimit,
                 authStatus, status, Timestamp.from(Instant.now()), accountId);
+    }
+
+    /** 保存授权结果：令牌引用、到期时间与授权实现。 */
+    public void updateAuthorization(String accountId, String tokenRef, Instant expiresAt, String provider) {
+        jdbc.update("UPDATE channel_account SET auth_token_ref = ?, auth_expires_at = ?, auth_provider = ?, "
+                        + "source = 'OAUTH', auth_status = 'ACTIVE', updated_at = ? WHERE id = ?",
+                tokenRef, expiresAt == null ? null : Timestamp.from(expiresAt), provider,
+                Timestamp.from(Instant.now()), accountId);
+    }
+
+    /** 撤销授权时清除令牌与到期时间。 */
+    public void clearAuthorization(String accountId) {
+        jdbc.update("UPDATE channel_account SET auth_token_ref = NULL, auth_expires_at = NULL, "
+                + "auth_provider = NULL, updated_at = ? WHERE id = ?",
+                Timestamp.from(Instant.now()), accountId);
     }
 
     public String tenantTimezone(String tenantId) {
@@ -174,7 +191,8 @@ public class ChannelRepository {
     private String accountSql() {
         return "SELECT a.id, a.tenant_id, a.project_id, a.channel, a.account_identifier, a.display_name, "
                 + "a.home_url, a.source, a.auth_status, a.publish_enabled, a.daily_limit, a.last_sync_at, a.status, "
-                + "a.created_by, a.created_at, a.updated_at FROM channel_account a";
+                + "a.auth_token_ref, a.auth_expires_at, a.auth_provider, a.created_by, a.created_at, a.updated_at "
+                + "FROM channel_account a";
     }
 
     private RowMapper<ChannelAccount> accountMapper() {
@@ -182,7 +200,9 @@ public class ChannelRepository {
                 rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9),
                 rs.getBoolean(10), rs.getInt(11),
                 rs.getTimestamp(12) == null ? null : rs.getTimestamp(12).toInstant(),
-                rs.getString(13), rs.getString(14), rs.getTimestamp(15).toInstant(),
-                rs.getTimestamp(16) == null ? null : rs.getTimestamp(16).toInstant());
+                rs.getString(13), rs.getString(14),
+                rs.getTimestamp(15) == null ? null : rs.getTimestamp(15).toInstant(), rs.getString(16),
+                rs.getString(17), rs.getTimestamp(18).toInstant(),
+                rs.getTimestamp(19) == null ? null : rs.getTimestamp(19).toInstant());
     }
 }

@@ -38,7 +38,16 @@ geo:
     allowed-origins: ${GEO_CORS_ALLOWED_ORIGINS:http://127.0.0.1:5173,http://localhost:5173}
   channel:
     # 渠道回调需要验签密钥，未配置时拒绝回调
+    # 渠道适配实现：stub 本地替身（默认）/ douyin 抖音适配骨架
+    provider: ${GEO_CHANNEL_PROVIDER:stub}
     webhook-secret: ${GEO_CHANNEL_WEBHOOK_SECRET:}
+    # 渠道令牌加密密钥，生产必须配置
+    token-secret: ${GEO_CHANNEL_TOKEN_SECRET:}
+    # 官方授权的回调地址；留空表示由平台控制台配置，授权会话不记录
+    redirect-uri: ${GEO_CHANNEL_REDIRECT_URI:}
+    douyin:
+      app-key: ${GEO_DOUYIN_APP_KEY:}
+      app-secret: ${GEO_DOUYIN_APP_SECRET:}
   idempotency:
     in-progress-timeout-seconds: 600
   storage:
@@ -59,8 +68,8 @@ geo:
       description: ${GEO_GRAIN_PRICE_DESCRIPTION:2}
       image: ${GEO_GRAIN_PRICE_IMAGE:10}
   publish:
-    # 发布通道：本地替身，接真实平台时替换实现
-    provider: stub
+    # 发布通道：stub 本地替身（默认）/ channel 走渠道适配实现
+    provider: ${GEO_PUBLISH_PROVIDER:stub}
     poll-interval-ms: 2000
     initial-delay-ms: 4000
     # 租约与恢复：发送许可有效期、重试上限与退避、恢复扫描间隔

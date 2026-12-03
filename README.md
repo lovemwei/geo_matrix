@@ -95,7 +95,7 @@ OpenAPI 文档在 `/v3/api-docs`，接口调试页在 [Swagger UI](http://127.0.
 6. 企业知识库：`GET|POST /api/v1/projects/{projectId}/knowledge-bases` 建库，`POST /api/v1/knowledge-bases/{id}/versions` 追加版本（未传字段保留原值），`GET /api/v1/knowledge-bases/{id}/versions` 查历史，`PATCH /api/v1/knowledge-bases/{id}` 设默认或归档；项目内默认库唯一。
 7. 提示词模板：`GET /api/v1/prompt-templates?projectId=&type=` 同时返回系统模板与项目模板；`POST /api/v1/prompt-templates` 建项目模板，`POST /{id}/versions` 追加版本（系统模板 403），`POST /{id}/copy` 复制为项目模板。
 8. AI 一键创作。`POST /api/v1/creation-requests/quote` 估算，`POST /api/v1/creation-requests` 提交后固定知识库和提示词版本并预占算粒。提交可按类型传 `promptVersions`（`templateId`、`version`），各缺省类型使用系统模板。`GET /api/v1/creation-requests/{id}` 查看进度和版本，`POST /api/v1/creation-jobs/{id}/retry` 补跑。Worker 需单独以 `worker` profile 启动。
-9. 矩阵账号：`POST /api/v1/channel-accounts/manual` 登记发布目标（自动建当日额度桶），`GET /api/v1/channel-accounts?projectId=&channel=&groupId=` 列表，`PATCH /api/v1/channel-accounts/{id}` 改发布开关／上限，`POST /api/v1/channel-accounts/{id}/revoke` 撤销授权，`GET /api/v1/channel-accounts/{id}/quota` 看当日额度；分组用 `GET|POST /api/v1/account-groups` 与 `PUT /api/v1/account-groups/{id}/members`（带版本校验）。
+9. 矩阵账号：`POST /api/v1/channel-accounts/manual` 登记发布目标（自动建当日额度桶），`GET /api/v1/channel-accounts?projectId=&channel=&groupId=` 列表，`PATCH /api/v1/channel-accounts/{id}` 改发布开关／上限，`POST /api/v1/channel-accounts/{id}/revoke` 撤销授权（同时清除令牌并关开关），`GET /api/v1/channel-accounts/{id}/quota` 看当日额度；分组用 `GET|POST /api/v1/account-groups` 与 `PUT /api/v1/account-groups/{id}/members`（带版本校验）。官方授权走 `POST /api/v1/channel-authorizations`（发起，返回授权地址与一次性 state）与 `POST /api/v1/channel-authorizations/{id}/complete`（提交授权码，须回带 state；换取令牌后 AES-GCM 加密落库并激活账号）。授权码由操作者在平台授权后回填，端点不是平台侧回调。
 10. 稿件与审核。`POST /api/v1/content-drafts` 建稿，`POST /api/v1/content-drafts/{id}/revisions` 保存新版本，`POST /api/v1/content-drafts/{id}/submit` 提交审核，`POST /api/v1/content-revisions/{id}/review` 通过或退回。退回必填理由，限项目审核人员或租户管理员操作。审核辅助：`GET /api/v1/content-drafts/{id}/review-hints` 按企业知识库检查品牌用名、城市主题一致性、绝对化用语与证书案例来源，只提示不替代人工审核。
 11. 预览与确认。`POST /api/v1/publish-plans/{id}/preview` 展开时点、账号与内容，并返回容量和冲突。`GET /api/v1/publish-plans/{id}/previews/{previewId}/candidates?offset=0&limit=50` 分页读取冻结候选。`POST /api/v1/publish-previews/{id}/confirm` 接收 `planRevision` 和 `acceptedSkippedCandidateIds`，跳过项使用预览中的 `index`。资源组稿由审核人员或租户管理员确认。账号日额度按租户时区的计划日统计。确认支持 `Idempotency-Key` 重放。
 12. 发布执行。Worker 先在短事务内发放发送许可，再在事务外经本地替身投递，结果归并后写尝试。`GET /api/v1/publish-records?projectId=&status=MANUAL_REQUIRED&contentType=` 筛选已到点的人工待办。`GET /api/v1/publish-items/{id}/materials` 下载排期版本的文案和有序原件 ZIP。`POST /api/v1/publish-items/{id}/receipt` 登记人工回执，已发布须填 `externalId` 或 `receiptUrl`，未发布须填 `note`。`POST /api/v1/publish-items/batch-receipt` 对多条人工项批量回执。`POST .../retry` 重试失败项时重新校验日额度，`POST .../skip` 跳过尚可取消的项。结果未知（`UNKNOWN`）的项由项目审核人员或租户管理员调用 `POST /api/v1/publish-items/{id}/reconcile` 对账，须填写核对理由，核为已发布时还须提供作品 ID 或凭证链接。回执与对账可填已核验的 `publishedAt`（ISO 8601，含时区）。`POST /api/v1/publish-items/{id}/evidence`（multipart，可带截图）登记发布回执或搜索凭证，`GET` 读取列表，`GET /api/v1/publish-evidence/{id}/download` 下载截图，`DELETE /api/v1/publish-evidence/{id}` 删除。
@@ -154,7 +154,7 @@ $env:GEO_TEST_DB_PASSWORD = 'geo_matrix_dev_2026'
 mvn -f backend/pom.xml test
 ```
 
-当前结果为 130 项通过（单元 68、集成 62）。
+当前结果为 80 项单元测试通过；另有 68 项集成测试需 `GEO_TEST_DB_*` 指向的 MySQL，本机未配置时自动跳过（`mvn -f backend/pom.xml test` 报告 148 项、跳过 68 项）。
 
 ## 连接配置
 
@@ -175,6 +175,11 @@ mvn -f backend/pom.xml test
 | `GEO_PUBLISH_RETRY_BACKOFF_SECONDS` | 失败后等待重试的退避秒数，默认 300 |
 | `GEO_PUBLISH_RECOVER_INTERVAL_MS` | 发布恢复扫描间隔，默认 15000 毫秒 |
 | `GEO_CHANNEL_WEBHOOK_SECRET` | 渠道回调验签密钥，用于校验 `X-Signature`，未配置时拒绝回调 |
+| `GEO_CHANNEL_PROVIDER` | 渠道适配实现：`stub`（默认本地替身，通配所有渠道并打印替身告警）/ `douyin`（抖音适配骨架，未覆盖的渠道直接失败） |
+| `GEO_CHANNEL_REDIRECT_URI` | 官方授权回调地址，写入授权会话并传给平台；留空表示由平台控制台配置 |
+| `GEO_PUBLISH_PROVIDER` | 发布通道：`stub`（默认）/ `channel`（走渠道适配实现，需同时配置 `GEO_CHANNEL_PROVIDER`） |
+| `GEO_CHANNEL_TOKEN_SECRET` | 渠道令牌加密密钥，经 SHA-256 派生 AES-256-GCM 密钥；生产必须配置，未配置时拒绝加密并返回配置错误 |
+| `GEO_DOUYIN_APP_KEY`、`GEO_DOUYIN_APP_SECRET` | 抖音开放接口凭据；`GEO_CHANNEL_PROVIDER=douyin` 时必填，未配置返回明确错误 |
 | `GEO_S3_ACCESS_KEY`、`GEO_S3_SECRET_KEY` | 本地 S3 服务的凭据。连接已有 S3 服务时使用有目标桶权限的专用凭据 |
 | `GEO_API_BIND`、`GEO_API_PORT` | API 默认监听地址为 `127.0.0.1`，端口为 `8080` |
 | `VITE_API_BASE_URL` | 前端 API 地址，支持含 `/api/v1` 的完整地址或同域路径。所有 `VITE_` 变量对浏览器公开 |

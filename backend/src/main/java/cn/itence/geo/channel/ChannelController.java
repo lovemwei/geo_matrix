@@ -26,10 +26,13 @@ import jakarta.validation.constraints.Size;
 public class ChannelController {
 
     private final ChannelService service;
+    private final ChannelAuthorizationService authorizations;
     private final OperatorResolver operators;
 
-    public ChannelController(ChannelService service, OperatorResolver operators) {
+    public ChannelController(ChannelService service, ChannelAuthorizationService authorizations,
+                             OperatorResolver operators) {
         this.service = service;
+        this.authorizations = authorizations;
         this.operators = operators;
     }
 
@@ -81,7 +84,29 @@ public class ChannelController {
 
     @PostMapping("/channel-accounts/{id}/revoke")
     public ChannelService.AccountResponse revoke(@PathVariable String id, HttpServletRequest request) {
-        return service.revoke(operators.require(request), id);
+        return authorizations.revoke(operators.require(request), id);
+    }
+
+    public record StartAuthorizationRequest(@NotBlank String projectId, @NotBlank String accountId) {
+    }
+
+    public record CompleteAuthorizationRequest(@NotBlank String code, @NotBlank String state) {
+    }
+
+    /** 发起官方授权，返回平台授权地址与一次性状态。 */
+    @PostMapping("/channel-authorizations")
+    public ChannelAuthorizationService.StartResult startAuthorization(@Valid @RequestBody StartAuthorizationRequest body,
+            HttpServletRequest request) {
+        return authorizations.start(operators.require(request),
+                new ChannelAuthorizationService.StartCommand(body.projectId(), body.accountId()));
+    }
+
+    /** 提交授权码：用平台返回的授权码换取令牌并落库；需回带发起时返回的一次性状态。 */
+    @PostMapping("/channel-authorizations/{id}/complete")
+    public ChannelService.AccountResponse completeAuthorization(@PathVariable String id,
+            @Valid @RequestBody CompleteAuthorizationRequest body, HttpServletRequest request) {
+        return authorizations.complete(operators.require(request), id,
+                new ChannelAuthorizationService.CompleteCommand(body.code(), body.state()));
     }
 
     @GetMapping("/channel-accounts/{id}/quota")

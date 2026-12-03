@@ -741,3 +741,47 @@ GitHub release 直链在当前网络被拦（连接中断/410），Docker 又不
 - `mvn -f backend/pom.xml test`：**129 项通过**（原 127 + 监控与恢复演练集成 2 项：监控指标、恢复演练处理租约/超时/重试并重放回调、核验算粒总账）。
 - 前端构建未受影响，未改动前端代码。
 - 遗留：监控告警阈值尚未按真实试点数据设定，先以接口与看板可见为主；渠道能力表的验证列待申请与实测回填。
+
+## 2026-12-02 · 渠道适配层与官方授权链路
+
+### 数据（V15）
+
+- `channel_account` 增 `auth_token_ref`（令牌加密引用，不存明文）、`auth_expires_at`、`auth_provider`。
+- 新增 `channel_authorization`：一次性 state、时效、状态（PENDING/COMPLETED/EXPIRED/REVOKED）与完成时间，`(tenant_id, state)` 唯一。
+
+### 渠道适配接口
+
+- 新增 [ChannelAdapter](../backend/src/main/java/cn/itence/geo/channel/ChannelAdapter.java)：统一 `authorize`、`exchangeCode`、`validateContent`、`submit`、`queryResult`、`parseWebhook`、`cancel`，按平台与账号类型确定可用能力。
+- [StubChannelAdapter](../backend/src/main/java/cn/itence/geo/channel/StubChannelAdapter.java)：本地确定性替身，支持 `__reject` / `__unknown` 故障注入，默认启用。
+- [DouyinChannelAdapter](../backend/src/main/java/cn/itence/geo/channel/DouyinChannelAdapter.java)：抖音适配骨架，凭据未配置或能力未验证时返回明确错误，不静默降级。
+- [ChannelAdapterRegistry](../backend/src/main/java/cn/itence/geo/channel/ChannelAdapterRegistry.java)：按渠道选择适配实现；只有显式声明通配（channel 返回 `*`）的本地替身才兜底，真实适配未覆盖的渠道直接失败，避免真实渠道被静默交给替身并返回假回执。注册替身时打印一次告警。
+- [ChannelTokenCipher](../backend/src/main/java/cn/itence/geo/channel/ChannelTokenCipher.java)：AES-256-GCM 加密渠道令牌，密钥由 `geo.channel.token-secret` 经 SHA-256 派生（不截断、不补零）；密钥未配置时返回配置错误，不再被 catch 包装成内部错误。
+- [ChannelCredentialService](../backend/src/main/java/cn/itence/geo/channel/ChannelCredentialService.java)：提交侧读取账号的令牌加密引用并解密，令牌缺失或过期时传空，由适配实现决定是否拒绝（抖音缺令牌直接拒绝提交）。
+
+### 官方授权
+
+- [ChannelAuthorizationService](../backend/src/main/java/cn/itence/geo/channel/ChannelAuthorizationService.java)：发起授权（一次性 state、10 分钟时效、校验 projectId 与账号归属、已授权账号拒绝重复发起）→ 提交授权码换取令牌（校验 state、事务内行锁）→ 令牌加密落库、账号置为已授权并标记 OAUTH 来源；撤销时清除令牌、关发布开关并作废仍待完成的授权会话。发起与完成统一要求计划编辑权限。
+- 接口：`POST /channel-authorizations`、`POST /channel-authorizations/{id}/complete`（须回带 `state`）；`POST /channel-accounts/{id}/revoke` 改为经授权服务，同步清除令牌。
+
+### 执行接入
+
+- [ChannelPublishGateway](../backend/src/main/java/cn/itence/geo/publishing/ChannelPublishGateway.java)：`geo.publish.provider=channel`（环境变量 `GEO_PUBLISH_PROVIDER`）时通过适配接口先校验内容再提交，令牌经 `ChannelCredentialService` 解密后随提交传入；与本地替身网关并存按配置切换。
+
+### 管理端
+
+- 矩阵账号页新增「发起授权」入口与授权弹窗（授权地址 + 授权码，状态随会话回带），授权列展示 `authProvider` 与到期时间；入口按是否已持有令牌判断，撤销后可再次发起。
+
+### 验证
+
+- 单元：`mvn -f backend/pom.xml test` 报告 148 项、跳过 68 项，即 **80 项单元测试通过**（新增适配层 7 项、令牌加密 5 项）。
+- 集成：**68 项**授权与发布集成测试需 `GEO_TEST_DB_*` 指向的 MySQL，本机未配置时自动跳过；授权链路 6 项覆盖令牌加密往返、state 不匹配拒绝、过期拒绝、撤销清理待完成会话与撤销后重新授权。
+- 前端 `npx vue-tsc --noEmit` 通过。
+
+### 评审修复（同日）
+
+- 通配替身：`StubChannelAdapter` 的 `channel()` 改为通配 `*`，注册表先精确匹配再回落，未配置真实适配的渠道明确失败；`geo.publish.provider` 支持 `GEO_PUBLISH_PROVIDER` 覆盖，否则渠道网关无法启用。
+- 令牌闭环：`ChannelAdapter.SubmitRequest` 增 `accessToken`，发布网关经 `ChannelCredentialService` 解密注入；令牌缺失或过期时抖音适配拒绝提交，过期只记告警不再带病发送。
+- 加密：SHA-256 派生 AES-256 密钥，替换原先零填充或截断到 16 字节的密钥派生；密钥未配置返回配置错误而非内部错误；解密前校验 base64 与长度。
+- 授权会话：完成时校验一次性 state（常量时间比较）、事务内 `FOR UPDATE` 行锁加状态更新计数，杜绝重复完成；撤销作废待完成会话；`complete` 与 `start` 统一要求计划编辑权限；`projectId` 校验账号归属。
+- 清理：删除重复的 `ChannelService.revoke`、未被调用的 `accountTokenRef`、`accountAuthExpiresAt`、`findByState`，以及测试里未使用的 `postRaw` 与 `tenantId`；`redirect_uri` 由 `GEO_CHANNEL_REDIRECT_URI` 真实填充。
+- 遗留：抖音适配仍为骨架，真实提交/查询/回调需平台凭据与测试账号验证后接入；平台原生定时与终端执行仍未接入。

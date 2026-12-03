@@ -6,5 +6,6 @@ import java.time.Instant;
 public record ChannelAccount(String id, String tenantId, String projectId, String channel,
                              String accountIdentifier, String displayName, String homeUrl, String source,
                              String authStatus, boolean publishEnabled, int dailyLimit, Instant lastSyncAt,
-                             String status, String createdBy, Instant createdAt, Instant updatedAt) {
+                             String status, String authTokenRef, Instant authExpiresAt, String authProvider,
+                             String createdBy, Instant createdAt, Instant updatedAt) {
 }

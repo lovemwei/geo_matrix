@@ -47,14 +47,14 @@ public class ChannelService {
     }
 
     public record AccountResponse(String id, String projectId, String channel, String accountIdentifier,
-                                  String displayName, String homeUrl, String source, String authStatus,
-                                  boolean publishEnabled, int dailyLimit, String status, Instant createdAt,
-                                  Instant updatedAt) {
+                                   String displayName, String homeUrl, String source, String authStatus,
+                                   boolean publishEnabled, int dailyLimit, String status, Instant authExpiresAt,
+                                   String authProvider, Instant createdAt, Instant updatedAt) {
         static AccountResponse of(ChannelAccount account) {
             return new AccountResponse(account.id(), account.projectId(), account.channel(),
                     account.accountIdentifier(), account.displayName(), account.homeUrl(), account.source(),
                     account.authStatus(), account.publishEnabled(), account.dailyLimit(), account.status(),
-                    account.createdAt(), account.updatedAt());
+                    account.authExpiresAt(), account.authProvider(), account.createdAt(), account.updatedAt());
         }
     }
 
@@ -85,7 +85,7 @@ public class ChannelService {
         Instant now = Instant.now();
         ChannelAccount account = new ChannelAccount(UUID.randomUUID().toString(), operator.tenantId(), project.id(),
                 channel, identifier, displayName, homeUrl, "MANUAL", "ACTIVE", true, dailyLimit, null, "ACTIVE",
-                operator.memberId(), now, now);
+                null, null, null, operator.memberId(), now, now);
         try {
             repository.insertAccount(account);
         } catch (DuplicateKeyException duplicate) {
@@ -134,17 +134,6 @@ public class ChannelService {
                 "channel_account", account.id(), null, Map.of("publishEnabled",
                         command.publishEnabled() == null ? account.publishEnabled() : command.publishEnabled(),
                         "authStatus", authStatus == null ? account.authStatus() : authStatus)));
-        return AccountResponse.of(repository.findAccount(account.id())
-                .orElseThrow(() -> new BusinessException(ErrorCode.INTERNAL_ERROR, null)));
-    }
-
-    /** 撤销授权：置 REVOKED 并关闭发布开关，历史发布项不受影响。 */
-    @Transactional
-    public AccountResponse revoke(AuthenticatedOperator operator, String accountId) {
-        ChannelAccount account = requireEditable(operator, accountId);
-        repository.updateAccount(account.id(), null, null, false, null, "REVOKED", null);
-        audit.record(new AuditRecorder.AuditEntry(operator.tenantId(), operator.memberId(), "account.revoked",
-                "channel_account", account.id(), null, Map.of("channel", account.channel())));
         return AccountResponse.of(repository.findAccount(account.id())
                 .orElseThrow(() -> new BusinessException(ErrorCode.INTERNAL_ERROR, null)));
     }

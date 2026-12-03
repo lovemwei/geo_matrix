@@ -64,6 +64,12 @@ public enum ErrorCode {
     /** 发布项已提交或结果待确认，不能直接按未发布取消。 */
     PUBLISH_ITEM_NOT_CANCELABLE(HttpStatus.CONFLICT, "发布项已提交或待确认，不能直接取消"),
 
+    /** 渠道适配未配置平台凭据或能力未验证。 */
+    CHANNEL_NOT_CONFIGURED(HttpStatus.SERVICE_UNAVAILABLE, "渠道能力未配置或未验证"),
+
+    /** 授权会话状态或时效不满足。 */
+    CHANNEL_AUTHORIZATION_INVALID(HttpStatus.CONFLICT, "授权会话无效或已过期"),
+
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "服务内部错误");
 
     private final HttpStatus status;

@@ -4,22 +4,8 @@ defineOptions({ name: 'ChannelAccountsView' })
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ApiError, request } from '../api/http'
+import { completeAuthorization, startAuthorization, type ChannelAccount as Account } from '../api/channel'
 import { canEditPlans, currentProject, session } from '../stores/session'
-
-interface Account {
-  id: string
-  projectId: string
-  channel: string
-  accountIdentifier: string
-  displayName: string
-  homeUrl: string | null
-  source: string
-  authStatus: string
-  publishEnabled: boolean
-  dailyLimit: number
-  status: string
-  createdAt: string
-}
 
 interface Group {
   id: string
@@ -76,6 +62,27 @@ const groupsVisible = ref(false)
 const groupName = ref('')
 const membersGroup = ref<Group | null>(null)
 const memberSelection = ref<string[]>([])
+const authVisible = ref(false)
+const authTarget = ref<Account | null>(null)
+const authAuthorizationId = ref('')
+const authAuthorizeUrl = ref('')
+const authState = ref('')
+const authStarting = ref(false)
+const authCompleting = ref(false)
+const authForm = reactive({ code: '' })
+
+/** 已授权 = 状态为 ACTIVE 且确实持有官方令牌；人工登记账号没有 authProvider。 */
+function isAuthorized(account: Account): boolean {
+  return account.authStatus === 'ACTIVE' && Boolean(account.authProvider)
+}
+
+function formatExpiry(value: string | null): string {
+  if (!value) return '无到期时间'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `到期 ${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
 
 const dialogTitle = computed(() => (editing.value ? `编辑账号《${editing.value.displayName}》` : '登记发布账号'))
 
@@ -198,6 +205,54 @@ async function revoke(account: Account) {
   }
 }
 
+async function startAuth(account: Account) {
+  if (!currentProject.value) {
+    ElMessage.warning('请先在顶部选择客户项目')
+    return
+  }
+  if (authStarting.value) return
+  authTarget.value = account
+  authForm.code = ''
+  authAuthorizeUrl.value = ''
+  authAuthorizationId.value = ''
+  authState.value = ''
+  authStarting.value = true
+  try {
+    const result = await startAuthorization(currentProject.value.id, account.id)
+    authAuthorizationId.value = result.authorizationId
+    authAuthorizeUrl.value = result.authorizeUrl
+    authState.value = result.state
+    authVisible.value = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+  } finally {
+    authStarting.value = false
+  }
+}
+
+async function completeAuth() {
+  if (!authAuthorizationId.value || !authState.value) {
+    ElMessage.warning('授权会话已失效，请重新发起授权')
+    return
+  }
+  if (!authForm.code.trim()) {
+    ElMessage.warning('请填写授权码')
+    return
+  }
+  if (authCompleting.value) return
+  authCompleting.value = true
+  try {
+    await completeAuthorization(authAuthorizationId.value, authForm.code.trim(), authState.value)
+    ElMessage.success('授权完成，账号已激活')
+    authVisible.value = false
+    await refresh()
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+  } finally {
+    authCompleting.value = false
+  }
+}
+
 async function openQuota(account: Account) {
   try {
     quota.value = await request<Quota>(`/channel-accounts/${account.id}/quota`, { token: session.token })
@@ -303,11 +358,14 @@ onMounted(refresh)
           <div class="cell-sub">{{ channelLabels[row.channel] ?? row.channel }} · {{ row.accountIdentifier }}</div>
         </template>
       </el-table-column>
-      <el-table-column label="授权" width="100">
+      <el-table-column label="授权" width="150">
         <template #default="{ row }">
           <el-tag size="small" :type="authTypes[row.authStatus] ?? 'info'" effect="light">
             {{ authLabels[row.authStatus] ?? row.authStatus }}
           </el-tag>
+          <div v-if="row.authProvider" class="cell-sub">
+            {{ row.authProvider }} · {{ formatExpiry(row.authExpiresAt) }}
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="发布开关" width="110">
@@ -326,6 +384,8 @@ onMounted(refresh)
         <template #default="{ row }">
           <el-button link type="primary" @click="openQuota(row)">额度</el-button>
           <el-button v-if="canEditPlans" link type="primary" @click="openEdit(row)">编辑</el-button>
+          <el-button v-if="canEditPlans && !isAuthorized(row)" link type="success" :loading="authStarting"
+                     @click="startAuth(row)">发起授权</el-button>
           <el-button v-if="canEditPlans && row.authStatus !== 'REVOKED'" link type="danger" @click="revoke(row)">撤销</el-button>
         </template>
       </el-table-column>
@@ -380,6 +440,22 @@ onMounted(refresh)
       <span>每日上限 <strong>{{ quota.dailyLimit }}</strong> 条</span>
       <span class="cell-sub">已用 {{ quota.used }} · 剩余 {{ quota.remaining }} · 计量日 {{ quota.quotaDate }}（{{ quota.timezone }}）</span>
     </div>
+  </el-dialog>
+
+  <el-dialog v-model="authVisible" title="官方授权" width="560px">
+    <div v-if="authTarget" class="cell-sub">为《{{ authTarget.displayName }}》发起官方授权，请在平台完成授权后填入授权码。</div>
+    <el-form label-width="96px">
+      <el-form-item label="授权地址">
+        <el-input v-model="authAuthorizeUrl" readonly type="textarea" :rows="2" />
+      </el-form-item>
+      <el-form-item label="授权码">
+        <el-input v-model="authForm.code" maxlength="256" placeholder="平台授权后返回的授权码" />
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="authVisible = false">取消</el-button>
+      <el-button type="primary" :loading="authCompleting" @click="completeAuth">完成授权</el-button>
+    </template>
   </el-dialog>
 
   <el-dialog v-model="groupsVisible" title="账号分组" width="620px">
