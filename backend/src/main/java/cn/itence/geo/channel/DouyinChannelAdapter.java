@@ -83,7 +83,7 @@ public class DouyinChannelAdapter implements ChannelAdapter {
     @Override
     public ResultQuery queryResult(QueryRequest request) {
         requireConfigured();
-        return new ResultQuery(Outcome.UNKNOWN, request.externalId(), null, "作品查询能力待验证");
+        return new ResultQuery(QueryOutcome.UNKNOWN, request.externalId(), null, null, "作品查询能力待验证");
     }
 
     @Override

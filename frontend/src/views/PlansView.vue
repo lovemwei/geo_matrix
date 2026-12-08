@@ -7,6 +7,7 @@ import { ApiError, request } from '../api/http'
 import type { Plan, PlanSchedule, PlanVersion } from '../api/types'
 import type { ConfirmResponse, PreviewCandidate, PreviewResponse } from '../api/publishing'
 import { confirmPreview as confirmPreviewApi, createPreview } from '../api/publishing'
+import { listExecutors, startTerminalPlan, type ExecutorDevice } from '../api/executors'
 import { canEditPlans, currentProject, session } from '../stores/session'
 
 const route = useRoute()
@@ -32,6 +33,11 @@ const selectedCandidate = ref<PreviewCandidate | null>(null)
 const previewImages = ref<{ id: string; url: string | null }[]>([])
 const loadingImages = ref(false)
 const changingPlan = ref('')
+const startVisible = ref(false)
+const startTarget = ref<Plan | null>(null)
+const startDeviceId = ref('')
+const startDevices = ref<ExecutorDevice[]>([])
+const starting = ref(false)
 const editing = ref<Plan | null>(null)
 const plans = ref<Plan[]>([])
 
@@ -70,6 +76,7 @@ const form = reactive({
   intervalMinutes: 60,
   intervalStartTime: '09:00',
   intervalEndTime: '21:00',
+  minIntervalMinutes: null as number | null,
   accountGroupId: '',
   accountIds: [] as string[],
   contentSource: 'APPROVED' as 'APPROVED' | 'GROUPS',
@@ -86,8 +93,8 @@ const useGroups = computed(() => form.contentType === 'IMAGE_POST' && form.conte
 const dialogTitle = computed(() => (editing.value ? `编辑计划草稿（版本 ${editing.value.revision}）` : '新建计划草稿'))
 const modeLabels: Record<Plan['mode'], string> = {
   SERVER_ON_DUE: '服务端到点（本地模拟）',
-  PLATFORM_NATIVE: '平台原生定时（待接入）',
-  TERMINAL: '终端执行（待接入）',
+  PLATFORM_NATIVE: '平台原生定时',
+  TERMINAL: '终端执行',
   MANUAL: '人工交付',
 }
 const purposeLabels: Record<Plan['purpose'], string> = { TRIAL: '试发', PRODUCTION: '正式' }
@@ -189,6 +196,7 @@ function resetForm() {
   form.intervalMinutes = 60
   form.intervalStartTime = '09:00'
   form.intervalEndTime = '21:00'
+  form.minIntervalMinutes = null
   form.accountGroupId = ''
   form.accountIds = []
   form.contentIds = []
@@ -220,6 +228,7 @@ function openEdit(plan: Plan) {
   form.intervalMinutes = plan.schedule.intervalMinutes ?? 60
   form.intervalStartTime = plan.schedule.intervalStartTime ?? '09:00'
   form.intervalEndTime = plan.schedule.intervalEndTime ?? '21:00'
+  form.minIntervalMinutes = plan.schedule.minIntervalMinutes ?? null
   form.accountGroupId = plan.selection.accountGroupId ?? ''
   form.accountIds = [...(plan.selection.accountIds ?? [])]
   form.contentIds = [...(plan.selection.contentIds ?? [])]
@@ -232,13 +241,15 @@ function openEdit(plan: Plan) {
 }
 
 function buildSchedule(): PlanSchedule {
+  // 三种排期方式都带每账号最小间隔；留空（null）时服务端不限制
+  const minIntervalMinutes = form.minIntervalMinutes ?? null
   if (form.scheduleKind === 'IMMEDIATE') {
-    return { kind: 'IMMEDIATE' }
+    return { kind: 'IMMEDIATE', minIntervalMinutes }
   }
   if (form.scheduleKind === 'SINGLE') {
-    return { kind: 'SINGLE', scheduledAt: form.scheduledAt }
+    return { kind: 'SINGLE', scheduledAt: form.scheduledAt, minIntervalMinutes }
   }
-  const base = { kind: 'RECURRING' as const, startDate: form.startDate, endDate: form.endDate }
+  const base = { kind: 'RECURRING' as const, startDate: form.startDate, endDate: form.endDate, minIntervalMinutes }
   if (form.timeMode === 'DAILY_TIMES') {
     const dailyTimes = form.dailyTimesText
       .split(/[,，\s]+/u)
@@ -423,13 +434,67 @@ async function changePlan(plan: Plan, action: 'pause' | 'resume' | 'stop') {
   }
 }
 
+async function openStart(plan: Plan) {
+  if (currentProject.value?.id !== plan.projectId) return
+  startTarget.value = plan
+  startDeviceId.value = ''
+  startDevices.value = []
+  startVisible.value = true
+  try {
+    const rows = await listExecutors(plan.projectId)
+    startDevices.value = rows.filter((device) => device.status === 'ACTIVE')
+    const online = startDevices.value.filter((device) => device.online)
+    if (online.length === 1) startDeviceId.value = online[0].id
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+  }
+}
+
+async function submitStart() {
+  if (!startTarget.value) return
+  if (!startDeviceId.value) {
+    ElMessage.warning('请选择一台在线终端')
+    return
+  }
+  starting.value = true
+  try {
+    const result = await startTerminalPlan(startTarget.value.id, startDeviceId.value)
+    ElMessage.success(`终端计划${statusLabels[result.status] ?? result.status}`)
+    startVisible.value = false
+    await refresh()
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+  } finally {
+    starting.value = false
+  }
+}
+
 function scheduleSummary(schedule: PlanSchedule): string {
-  if (schedule.kind === 'IMMEDIATE') return '立即'
-  if (schedule.kind === 'SINGLE') return `单次 ${schedule.scheduledAt ?? ''}`
+  const spacing = schedule.minIntervalMinutes ? ` · 每账号间隔 ≥ ${schedule.minIntervalMinutes} 分钟` : ''
+  if (schedule.kind === 'IMMEDIATE') return `立即${spacing}`
+  if (schedule.kind === 'SINGLE') return `单次 ${schedule.scheduledAt ?? ''}${spacing}`
   const window = schedule.dailyTimes?.length
     ? schedule.dailyTimes.join(' / ')
     : `${schedule.intervalStartTime}–${schedule.intervalEndTime} 每 ${schedule.intervalMinutes} 分钟`
-  return `${schedule.startDate} 至 ${schedule.endDate}：${window}`
+  return `${schedule.startDate} 至 ${schedule.endDate}：${window}${spacing}`
+}
+
+/** 预览冲突码的中文名；汇总标签与明细都用它，未知码原样显示。 */
+const conflictLabels: Record<string, string> = {
+  INTERVAL_TOO_SHORT: '间隔过短',
+  SLOT_TAKEN: '时点已占用',
+  QUOTA_INSUFFICIENT: '额度不足',
+  ACCOUNT_UNAVAILABLE: '账号不可用',
+  PUBLISH_DISABLED: '发布已关闭',
+  PAST_TIME: '时点已过',
+  INVALID_LOCAL_TIME: '本地时点无效',
+  NO_DRAFT: '缺少稿件',
+  MEDIA_UNAVAILABLE: '素材不可用',
+  TEXT_INSUFFICIENT: '文案不足',
+  ASSET_INSUFFICIENT: '图片不足',
+}
+function conflictLabel(code: string): string {
+  return conflictLabels[code] ?? code
 }
 
 onMounted(refresh)
@@ -473,6 +538,7 @@ onMounted(refresh)
         <template #default="{ row }">
           <el-tag size="small" effect="plain">{{ statusLabels[row.status] ?? row.status }}</el-tag>
           <div class="cell-sub">版本 {{ row.revision }}</div>
+          <div v-if="row.mode === 'TERMINAL' && row.status === 'READY'" class="cell-sub">等待终端启动</div>
         </template>
       </el-table-column>
       <el-table-column label="操作" width="230">
@@ -481,6 +547,8 @@ onMounted(refresh)
           <el-button v-if="canEditPlans && row.status === 'DRAFT'" link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button v-if="(canEditPlans || canReview) && row.status === 'DRAFT'" link type="success"
                      :loading="previewing" @click="openPreview(row)">预览</el-button>
+          <el-button v-if="canEditPlans && row.mode === 'TERMINAL' && row.status === 'READY'" link type="success"
+                     :disabled="!!changingPlan" @click="openStart(row)">启动</el-button>
           <el-button v-if="canReview && ['SCHEDULED', 'ACTIVE'].includes(row.status)" link
                      :disabled="!!changingPlan" @click="changePlan(row, 'pause')">暂停</el-button>
           <el-button v-if="canReview && row.status === 'PAUSED'" link type="primary"
@@ -513,8 +581,8 @@ onMounted(refresh)
         <el-select v-model="form.mode" style="width: 220px">
           <el-option label="人工交付" value="MANUAL" />
           <el-option :label="modeLabels.SERVER_ON_DUE" value="SERVER_ON_DUE" />
-          <el-option :label="modeLabels.PLATFORM_NATIVE" value="PLATFORM_NATIVE" disabled />
-          <el-option :label="modeLabels.TERMINAL" value="TERMINAL" disabled />
+          <el-option :label="modeLabels.PLATFORM_NATIVE" value="PLATFORM_NATIVE" />
+          <el-option :label="modeLabels.TERMINAL" value="TERMINAL" />
         </el-select>
       </el-form-item>
       <el-form-item label="计划时区">
@@ -556,6 +624,14 @@ onMounted(refresh)
           <el-input v-model="form.intervalEndTime" style="width: 92px" placeholder="21:00" />
         </el-form-item>
       </template>
+      <el-form-item label="账号最小间隔">
+        <el-input-number v-model="form.minIntervalMinutes" :min="1" :max="1440" :step="5" :precision="0"
+                         placeholder="不限制" />
+        <span class="range-sep">分钟，留空不限制</span>
+        <div class="cell-sub">
+          同一账号相邻两条发布项的最小间距；会同时对照本项目里其他计划的现存发布项。与上方"间隔"（生成时点的间隔）不同。
+        </div>
+      </el-form-item>
       <el-form-item label="账号分组">
         <el-select v-model="form.accountGroupId" clearable filterable :loading="loadingSources" placeholder="可选">
           <el-option v-for="group in accountGroupOptions" :key="group.id" :label="group.name" :value="group.id" />
@@ -632,7 +708,7 @@ onMounted(refresh)
       </div>
       <div v-if="Object.keys(preview.conflictSummary).length" class="preview-chips">
         <el-tag v-for="(count, code) in preview.conflictSummary" :key="code" type="warning" effect="plain">
-          {{ code }} × {{ count }}
+          {{ conflictLabel(String(code)) }} × {{ count }}
         </el-tag>
       </div>
       <el-table :data="candidateRows" size="small" max-height="420" empty-text="没有候选">
@@ -670,6 +746,24 @@ onMounted(refresh)
                  :disabled="!preview || preview.candidateCount === preview.conflictCount ||
                    (preview.grouped && !canReview) || (preview.conflictCount > 0 && !acceptedSkipped)"
                  @click="confirmPreview">确认排期</el-button>
+    </template>
+  </el-dialog>
+
+  <el-dialog v-model="startVisible" title="启动终端计划" width="560px">
+    <el-form label-width="96px">
+      <el-form-item label="执行终端" required>
+        <el-select v-model="startDeviceId" style="width: 100%" placeholder="选择一台在线终端">
+          <el-option v-for="device in startDevices" :key="device.id"
+                     :label="`${device.name}（${device.online ? '在线' : '离线'} · ${device.version || '未上报版本'}）`"
+                     :value="device.id" :disabled="!device.online" />
+        </el-select>
+      </el-form-item>
+    </el-form>
+    <el-alert type="info" :closable="false" show-icon
+              title="启动会记录操作者、设备与时间；设备须在线且已授权计划内全部账号。重复启动不会新增发布项。" />
+    <template #footer>
+      <el-button @click="startVisible = false">取消</el-button>
+      <el-button type="primary" :loading="starting" @click="submitStart">启动</el-button>
     </template>
   </el-dialog>
 

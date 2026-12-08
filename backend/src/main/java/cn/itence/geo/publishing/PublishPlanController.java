@@ -34,13 +34,19 @@ public class PublishPlanController {
 
     private final PublishPlanService service;
     private final PublishExecutionService execution;
+    private final ExecutorDeviceService executors;
     private final OperatorResolver operators;
 
     public PublishPlanController(PublishPlanService service, PublishExecutionService execution,
-                                 OperatorResolver operators) {
+                                 ExecutorDeviceService executors, OperatorResolver operators) {
         this.service = service;
         this.execution = execution;
+        this.executors = executors;
         this.operators = operators;
+    }
+
+    /** 终端计划启动：设备标识随请求提交，服务端校验项目、账号授权与在线状态后记录审计。 */
+    public record StartPlanRequest(@NotBlank String deviceId) {
     }
 
     public record CreatePlanRequest(
@@ -112,6 +118,13 @@ public class PublishPlanController {
     @PostMapping("/{id}/resume")
     public PublishExecutionService.PlanActionResult resume(@PathVariable String id, HttpServletRequest request) {
         return execution.changePlan(operators.require(request), id, PublishExecutionService.PlanAction.RESUME);
+    }
+
+    @PostMapping("/{id}/start")
+    public PublishExecutionService.PlanActionResult start(@PathVariable String id,
+                                                          @Valid @RequestBody StartPlanRequest request,
+                                                          HttpServletRequest httpRequest) {
+        return executors.startTerminalPlan(operators.require(httpRequest), id, request.deviceId());
     }
 
     @PostMapping("/{id}/stop")

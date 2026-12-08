@@ -220,6 +220,27 @@ export function skipItem(itemId: string): Promise<RecordView> {
   })
 }
 
+export interface BatchReconcileItem {
+  itemId: string
+  conclusion: string
+  reason?: string | null
+  externalId?: string | null
+  receiptUrl?: string | null
+  publishedAt?: string | null
+}
+
+export function batchReconcile(items: BatchReconcileItem[]): Promise<RecordView[]> {
+  return request<RecordView[]>('/publish-items/batch-reconcile', {
+    method: 'POST', token: session.token, body: { items },
+  })
+}
+
+export function batchRetry(itemIds: string[]): Promise<RecordView[]> {
+  return request<RecordView[]>('/publish-items/batch-retry', {
+    method: 'POST', token: session.token, body: { itemIds },
+  })
+}
+
 export function listEvidence(itemId: string): Promise<EvidenceView[]> {
   return request<EvidenceView[]>(`/publish-items/${itemId}/evidence`, { token: session.token })
 }

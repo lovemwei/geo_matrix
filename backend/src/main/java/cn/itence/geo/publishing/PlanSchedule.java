@@ -11,6 +11,8 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  *   <li>{@code IMMEDIATE}：确认时以服务端时间立即执行，无其他字段。</li>
  *   <li>{@code SINGLE}：单次定时，{@code scheduledAt} 为 {@code yyyy-MM-ddTHH:mm} 本地时间。</li>
  *   <li>{@code RECURRING}：周期，需给出起止日期，并二选一：每日时点或起止时间加间隔。</li>
+ *   <li>{@code minIntervalMinutes}：每账号最小发布间隔，三种排期方式都适用；与 {@code intervalMinutes}
+ *       （时点生成间隔）不是一回事——它约束的是同一账号相邻两条发布项的最小间距。</li>
  * </ul>
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -22,5 +24,6 @@ public record PlanSchedule(
         List<String> dailyTimes,
         Integer intervalMinutes,
         String intervalStartTime,
-        String intervalEndTime) {
+        String intervalEndTime,
+        Integer minIntervalMinutes) {
 }

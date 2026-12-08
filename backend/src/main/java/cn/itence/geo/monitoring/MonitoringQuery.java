@@ -1,7 +1,10 @@
 package cn.itence.geo.monitoring;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.springframework.stereotype.Component;
@@ -51,6 +54,86 @@ public class MonitoringQuery {
                              CreationMetrics creation, Map<String, Long> channelEvents,
                              Map<String, Long> accounts, Map<String, Long> grain,
                              Map<String, Long> recovery) {
+    }
+
+    public record NeedsAttention(String bucket, long count, List<PreviewRepository.ItemDetail> items) {
+    }
+
+    private static final List<PreviewRepository.RecordBucket> ATTENTION_BUCKETS = List.of(
+            PreviewRepository.RecordBucket.UNKNOWN, PreviewRepository.RecordBucket.MANUAL,
+            PreviewRepository.RecordBucket.EXCEPTION);
+
+    /** 需人工介入的待确认、待人工处理与异常项。 */
+    @Transactional(readOnly = true)
+    public List<NeedsAttention> needsAttention(AuthenticatedOperator operator, String projectId, int limit) {
+        var project = guard.requireViewable(operator, projectId);
+        String tenantId = operator.tenantId();
+        int size = Math.min(Math.max(limit, 1), 50);
+        // 一次聚合拿到三类计数，避免按桶重复扫描
+        Map<PreviewRepository.RecordBucket, Long> counts = items.countDetails(
+                new PreviewRepository.RecordFilter(tenantId, project.id(), null, null, null, null, null));
+        List<NeedsAttention> result = new ArrayList<>();
+        for (PreviewRepository.RecordBucket bucket : ATTENTION_BUCKETS) {
+            var filter = new PreviewRepository.RecordFilter(tenantId, project.id(), null, null, null, null, bucket);
+            List<PreviewRepository.ItemDetail> recent = items.listDetails(filter, null, size);
+            result.add(new NeedsAttention(bucket.name(), counts.getOrDefault(bucket, 0L), recent));
+        }
+        return result;
+    }
+
+    public record AccountAlert(String accountId, String displayName, String channel, String authStatus,
+                               Instant authExpiresAt, String level) {
+    }
+
+    public record Notifications(Instant generatedAt, String projectId, List<NeedsAttention> publish,
+                                List<AccountAlert> accounts) {
+    }
+
+    /** 通知汇总：发布侧需人工介入项加账号授权到期提醒。 */
+    @Transactional(readOnly = true)
+    public Notifications notifications(AuthenticatedOperator operator, String projectId, int authWarningDays) {
+        var project = guard.requireViewable(operator, projectId);
+        String tenantId = operator.tenantId();
+        List<NeedsAttention> publish = needsAttention(operator, projectId, 20);
+        List<AccountAlert> accounts = accountAlerts(tenantId, project.id(), authWarningDays);
+        return new Notifications(Instant.now(), project.id(), publish, accounts);
+    }
+
+    /**
+     * 账号授权提醒：已撤销或已失效的授权一律计入（这类账号最需要处理），
+     * 仍在生效的授权只在到期日落入预警窗口时计入。
+     */
+    private List<AccountAlert> accountAlerts(String tenantId, String projectId, int warningDays) {
+        var accounts = channels.listAccounts(tenantId, projectId, null, null, null, null);
+        Instant now = Instant.now();
+        Instant threshold = now.plus(Duration.ofDays(Math.max(warningDays, 0)));
+        List<AccountAlert> alerts = new ArrayList<>();
+        for (var account : accounts) {
+            Instant expiresAt = account.authExpiresAt();
+            String level = level(account.authStatus(), expiresAt, now, threshold);
+            if (level == null) {
+                continue;
+            }
+            alerts.add(new AccountAlert(account.id(), account.displayName(), account.channel(),
+                    account.authStatus(), expiresAt, level));
+        }
+        return alerts;
+    }
+
+    private static String level(String authStatus, Instant expiresAt, Instant now, Instant threshold) {
+        if ("REVOKED".equals(authStatus)) {
+            return "revoked";
+        }
+        if (!"ACTIVE".equals(authStatus)) {
+            return "expired";
+        }
+        if (expiresAt == null) {
+            return null;
+        }
+        if (expiresAt.isBefore(now)) {
+            return "expired";
+        }
+        return expiresAt.isAfter(threshold) ? null : "expiring";
     }
 
     @Transactional(readOnly = true)

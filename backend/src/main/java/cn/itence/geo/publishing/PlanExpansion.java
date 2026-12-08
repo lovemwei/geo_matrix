@@ -70,6 +70,12 @@ final class PlanExpansion {
         return local.atZone(zone).toInstant();
     }
 
+    /** 同一账号两个时点的间距是否小于最小发布间隔；间距恰好等于间隔视为满足。未设置间隔（≤0）恒为不冲突。 */
+    static boolean tooClose(Instant a, Instant b, int minIntervalMinutes) {
+        return minIntervalMinutes > 0
+                && Duration.between(a, b).abs().compareTo(Duration.ofMinutes(minIntervalMinutes)) < 0;
+    }
+
     /** 同一计划内去重：本地时点唯一。 */
     static List<LocalDateTime> distinctSorted(List<LocalDateTime> slots) {
         return new ArrayList<>(new LinkedHashSet<>(slots)).stream().sorted().toList();

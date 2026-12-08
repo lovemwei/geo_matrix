@@ -6,9 +6,10 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ApiError } from '../api/http'
 import {
-  batchReceipt, deleteEvidence, downloadEvidence, downloadMaterials, exportDelivery, listEvidence, listRecords,
-  publishStatusLabels as statusLabels, recordBuckets, reconcileItem, retryItem, skipItem,
-  submitReceipt, uploadEvidence, type EvidenceView, type RecordBucket, type RecordView,
+  batchReceipt, batchReconcile, batchRetry, deleteEvidence, downloadEvidence, downloadMaterials,
+  exportDelivery, listEvidence, listRecords, publishStatusLabels as statusLabels, recordBuckets,
+  reconcileItem, retryItem, skipItem, submitReceipt, uploadEvidence, type BatchReconcileItem,
+  type EvidenceView, type RecordBucket, type RecordView,
 } from '../api/publishing'
 import { canEditPlans, currentProject, isAdmin, session } from '../stores/session'
 
@@ -61,6 +62,12 @@ const receiptForm = reactive({ result: 'SUCCEEDED', receiptUrl: '', note: '', ex
 const batchVisible = ref(false)
 const batchForm = reactive({ result: 'SUCCEEDED', receiptUrl: '', note: '', externalId: '', publishedAt: null as Date | null })
 const batchSaving = ref(false)
+const batchReconcileVisible = ref(false)
+const batchReconcileForm = reactive({
+  conclusion: 'SUCCEEDED', reason: '', externalId: '', receiptUrl: '', publishedAt: null as Date | null,
+})
+const batchReconcileSaving = ref(false)
+const batchRetrySaving = ref(false)
 const reconcileVisible = ref(false)
 const reconcileTarget = ref<RecordView | null>(null)
 const reconcileForm = reactive({ conclusion: 'SUCCEEDED', reason: '', externalId: '', receiptUrl: '', publishedAt: null as Date | null })
@@ -277,6 +284,76 @@ async function saveBatch() {
   }
 }
 
+function openBatchReconcile() {
+  const targets = selected.value.filter((record) => record.detail.status === 'UNKNOWN')
+  if (targets.length === 0) {
+    ElMessage.warning('请先选择待确认的发布项')
+    return
+  }
+  batchReconcileForm.conclusion = 'SUCCEEDED'
+  batchReconcileForm.reason = ''
+  batchReconcileForm.externalId = ''
+  batchReconcileForm.receiptUrl = ''
+  batchReconcileForm.publishedAt = null
+  batchReconcileVisible.value = true
+}
+
+async function saveBatchReconcile() {
+  const targets = selected.value.filter((record) => record.detail.status === 'UNKNOWN')
+  if (targets.length === 0 || batchReconcileSaving.value) return
+  if (!batchReconcileForm.reason.trim()) {
+    ElMessage.warning('对账须填写核对理由')
+    return
+  }
+  if (batchReconcileForm.conclusion === 'SUCCEEDED' && !batchReconcileForm.externalId.trim()
+      && !batchReconcileForm.receiptUrl.trim()) {
+    ElMessage.warning('已发布还须提供作品 ID 或凭证链接')
+    return
+  }
+  const items: BatchReconcileItem[] = targets.map((record) => ({
+    itemId: record.detail.id,
+    conclusion: batchReconcileForm.conclusion,
+    reason: batchReconcileForm.reason.trim(),
+    externalId: batchReconcileForm.externalId.trim() || null,
+    receiptUrl: batchReconcileForm.receiptUrl.trim() || null,
+    publishedAt: batchReconcileForm.conclusion === 'SUCCEEDED'
+        && batchReconcileForm.publishedAt ? batchReconcileForm.publishedAt.toISOString() : undefined,
+  }))
+  batchReconcileSaving.value = true
+  try {
+    await batchReconcile(items)
+    ElMessage.success('已批量对账 ' + items.length + ' 条')
+    batchReconcileVisible.value = false
+    selected.value = []
+    await refresh()
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+  } finally {
+    batchReconcileSaving.value = false
+  }
+}
+
+async function batchRetrySelected() {
+  // 阻塞项也要能批量重排队：设备上报阻塞后，持有人处理完只能在页面上重试
+  const targets = selected.value.filter((record) => ['FAILED', 'RETRY_WAIT', 'BLOCKED'].includes(record.detail.status))
+  if (targets.length === 0) {
+    ElMessage.warning('请先选择失败、等待重试或阻塞的发布项')
+    return
+  }
+  if (batchRetrySaving.value) return
+  batchRetrySaving.value = true
+  try {
+    await batchRetry(targets.map((record) => record.detail.id))
+    ElMessage.success('已批量重试 ' + targets.length + ' 条')
+    selected.value = []
+    await refresh()
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+  } finally {
+    batchRetrySaving.value = false
+  }
+}
+
 function openReconcile(record: RecordView) {
   reconcileTarget.value = record
   reconcileForm.conclusion = 'SUCCEEDED'
@@ -466,6 +543,13 @@ function publishedLabel(record: RecordView): string {
       <el-button v-if="canEditPlans" size="small" type="success" plain :disabled="selected.length === 0" @click="openBatch">
         批量回执（{{ selected.length }}）
       </el-button>
+      <el-button v-if="canEditPlans" size="small" type="warning" plain :disabled="selected.length === 0" @click="openBatchReconcile">
+        批量对账
+      </el-button>
+      <el-button v-if="canEditPlans" size="small" type="primary" plain :disabled="selected.length === 0"
+                 :loading="batchRetrySaving" @click="batchRetrySelected">
+        批量重试
+      </el-button>
     </div>
     <el-table :data="records" v-loading="loading" stripe empty-text="还没有发布记录"
               @selection-change="(rows: RecordView[]) => selected = rows">
@@ -523,8 +607,9 @@ function publishedLabel(record: RecordView): string {
                      :disabled="Boolean(downloading) && downloading !== row.detail.id" @click="download(row)">下载素材包</el-button>
           <el-button v-if="canEditPlans && canReceipt(row)" link type="success" @click="openReceipt(row)">回执</el-button>
           <el-button v-if="canReview && row.detail.status === 'UNKNOWN'" link type="warning" @click="openReconcile(row)">对账</el-button>
-          <el-button v-if="canEditPlans && row.detail.status === 'FAILED'" link type="primary" @click="retry(row)">重试</el-button>
-          <el-button v-if="canEditPlans && ['PENDING', 'MANUAL_REQUIRED', 'FAILED', 'RETRY_WAIT'].includes(row.detail.status)" link type="danger"
+          <el-button v-if="canEditPlans && ['FAILED', 'RETRY_WAIT', 'BLOCKED'].includes(row.detail.status)" link type="primary"
+                     @click="retry(row)">重试</el-button>
+          <el-button v-if="canEditPlans && ['PENDING', 'MANUAL_REQUIRED', 'FAILED', 'RETRY_WAIT', 'BLOCKED'].includes(row.detail.status)" link type="danger"
                      @click="skip(row)">跳过</el-button>
         </template>
       </el-table-column>
@@ -618,6 +703,36 @@ function publishedLabel(record: RecordView): string {
     <template #footer>
       <el-button @click="batchVisible = false">取消</el-button>
       <el-button type="primary" :loading="batchSaving" @click="saveBatch">批量保存</el-button>
+    </template>
+  </el-dialog>
+
+  <el-dialog v-model="batchReconcileVisible" title="批量对账待确认项" width="560px">
+    <p class="cell-sub">对选中的 {{ selected.filter((record: RecordView) => record.detail.status === "UNKNOWN").length }} 条待确认项应用同一对账结论。</p>
+    <el-form label-width="90px">
+      <el-form-item label="结论">
+        <el-radio-group v-model="batchReconcileForm.conclusion">
+          <el-radio-button label="SUCCEEDED">已发布</el-radio-button>
+          <el-radio-button label="FAILED">未发布</el-radio-button>
+        </el-radio-group>
+      </el-form-item>
+      <el-form-item label="作品 ID">
+        <el-input v-model="batchReconcileForm.externalId" maxlength="128" />
+      </el-form-item>
+      <el-form-item label="凭证链接">
+        <el-input v-model="batchReconcileForm.receiptUrl" maxlength="1024" />
+      </el-form-item>
+      <el-form-item label="发布时间">
+        <el-date-picker v-model="batchReconcileForm.publishedAt" type="datetime"
+                        placeholder="可选，填写已核实的共同时间" />
+      </el-form-item>
+      <el-form-item label="核对理由" required>
+        <el-input v-model="batchReconcileForm.reason" type="textarea" :rows="3" maxlength="500"
+                  placeholder="人工核对平台作品后的结论依据" />
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="batchReconcileVisible = false">取消</el-button>
+      <el-button type="primary" :loading="batchReconcileSaving" @click="saveBatchReconcile">批量保存</el-button>
     </template>
   </el-dialog>
 

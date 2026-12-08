@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -30,7 +31,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import cn.itence.geo.channel.ChannelAccount;
 import cn.itence.geo.channel.ChannelRepository;
-import cn.itence.geo.channel.ChannelRepository.ReservedSlot;
 import cn.itence.geo.common.audit.AuditRecorder;
 import cn.itence.geo.common.auth.AuthenticatedOperator;
 import cn.itence.geo.common.error.BusinessException;
@@ -139,6 +139,7 @@ public class PublishPreviewService {
         requireExecutionMode(plan);
         PlanSchedule schedule = read(plan.scheduleJson(), PlanSchedule.class);
         PlanSelection selection = read(plan.selectionJson(), PlanSelection.class);
+        int minInterval = minIntervalOf(schedule);
         ZoneId zone = ZoneId.of(plan.timezone());
         Instant now = Instant.now();
         boolean immediate = "IMMEDIATE".equals(schedule.kind());
@@ -159,16 +160,18 @@ public class PublishPreviewService {
         var allocation = grouped ? groups.load(plan, selection) : null;
         List<DraftView> drafts = grouped ? List.of() : resolveDrafts(plan, selection);
         List<Instant> times = slots.stream().map(slot -> scheduledAt(slot, zone, now, immediate)).toList();
-        Reservations reservations = loadReservations(plan, times);
+        Reservations reservations = loadReservations(plan, times, minInterval);
         List<Candidate> candidates = new ArrayList<>();
         int nextDraft = 0;
+        Map<String, Set<String>> usedByAccount = new HashMap<>();
+        Set<String> usedInPlan = new HashSet<>();
         for (int i = 0; i < slots.size(); i++) {
             LocalDateTime local = slots.get(i);
             Instant time = times.get(i);
             for (ChannelAccount account : accounts) {
                 Conflict conflict = timeConflict(local, time, zone, now, immediate);
                 if (conflict == null) {
-                    conflict = accountConflict(account, time, reservations);
+                    conflict = accountConflict(account, time, reservations, minInterval);
                 }
                 DraftView draft = null;
                 DraftFields fields = null;
@@ -182,11 +185,16 @@ public class PublishPreviewService {
                         fields = allocation.allocate(account.id());
                     }
                 } else if (conflict == null) {
-                    if (nextDraft == drafts.size()) {
+                    int draftIndex = selectDraft(drafts, account.id(), selection.mediaReuse(), nextDraft,
+                            usedByAccount, usedInPlan);
+                    if (draftIndex < 0) {
                         conflict = new Conflict("NO_DRAFT", "没有更多可用的已审稿件");
                     } else {
-                        draft = drafts.get(nextDraft++);
+                        draft = drafts.get(draftIndex);
+                        nextDraft = draftIndex + 1;
                         fields = draft.fields();
+                        usedInPlan.add(draft.id());
+                        usedByAccount.computeIfAbsent(account.id(), id -> new HashSet<>()).add(draft.id());
                         if (!draft.mediaReady()) {
                             conflict = new Conflict("MEDIA_UNAVAILABLE", "稿件引用的素材尚不可用");
                         }
@@ -278,19 +286,21 @@ public class PublishPreviewService {
         Map<String, DraftView> lockedDrafts = lockDrafts(plan, ready);
         lockMedia(plan, ready, lockedDrafts);
 
-        boolean immediate = "IMMEDIATE".equals(read(plan.scheduleJson(), PlanSchedule.class).kind());
+        PlanSchedule schedule = read(plan.scheduleJson(), PlanSchedule.class);
+        boolean immediate = "IMMEDIATE".equals(schedule.kind());
+        int minInterval = minIntervalOf(schedule);
         ZoneId zone = ZoneId.of(plan.timezone());
         Instant confirmedAt = Instant.now();
         Instant immediateAt = confirmedAt.truncatedTo(ChronoUnit.MINUTES);
         List<Instant> times = ready.stream().map(c -> immediate ? immediateAt : c.scheduledAt()).toList();
-        Reservations reservations = loadReservations(plan, times);
+        Reservations reservations = loadReservations(plan, times, minInterval);
         for (int i = 0; i < ready.size(); i++) {
             Candidate candidate = ready.get(i);
             Instant time = times.get(i);
             if (!immediate && time.isBefore(confirmedAt)) {
                 throw stale("候选时点已过");
             }
-            Conflict conflict = accountConflict(accounts.get(candidate.accountId()), time, reservations);
+            Conflict conflict = accountConflict(accounts.get(candidate.accountId()), time, reservations, minInterval);
             if (conflict != null) {
                 if ("QUOTA_INSUFFICIENT".equals(conflict.code())) {
                     throw new BusinessException(ErrorCode.PUBLISH_QUOTA_INSUFFICIENT, conflict.message(), "请重新预览");
@@ -313,14 +323,15 @@ public class PublishPreviewService {
             var item = new PreviewRepository.ItemRow(UUID.randomUUID().toString(), plan.tenantId(), plan.projectId(),
                     plan.id(), preview.id(), draft.id(), draft.revisionId(), draft.version(), candidate.accountId(),
                     plan.contentType(), times.get(i), local, plan.timezone(), "PENDING", 0, null, null, null, null,
-                    null, null);
+                    null, null, null);
             previews.insertItem(item);
             created.add(new ConfirmedItem(item.id(), item.channelAccountId(), accounts.get(candidate.accountId()).displayName(),
                     item.draftId(), item.draftVersion(), item.scheduledAt(), local.format(LOCAL), item.status()));
         }
 
         previews.updatePreviewStatus(preview.id(), "CONFIRMED");
-        plans.updateStatus(plan.id(), "SCHEDULED");
+        // 终端计划确认后停在待启动：真正发放发送许可由在线终端启动触发
+        plans.updateStatus(plan.id(), "TERMINAL".equals(plan.mode()) ? "READY" : "SCHEDULED");
         int skipped = snapshot.candidates().size() - created.size();
         audit.record(new AuditRecorder.AuditEntry(operator.tenantId(), operator.memberId(), "plan.confirmed",
                 "publish_plan", plan.id(), null,
@@ -444,15 +455,45 @@ public class PublishPreviewService {
         }
     }
 
-    private Reservations loadReservations(PublishPlan plan, List<Instant> times) {
+    /**
+     * 现存有效发布项。查询窗口两端各外扩一个最小间隔：间隔判定要看计划首日零点前、末日之后的相邻项，
+     * 而额度按"同一天"计数，不受外扩影响。
+     */
+    private Reservations loadReservations(PublishPlan plan, List<Instant> times, int minIntervalMinutes) {
         ZoneId tenantZone = ZoneId.of(channels.tenantTimezone(plan.tenantId()));
-        LocalDate first = times.stream().min(Comparator.naturalOrder()).orElseThrow().atZone(tenantZone).toLocalDate();
-        LocalDate last = times.stream().max(Comparator.naturalOrder()).orElseThrow().atZone(tenantZone).toLocalDate();
-        var result = new Reservations(tenantZone);
-        channels.reservedSlots(plan.tenantId(), plan.projectId(), first.atStartOfDay(tenantZone).toInstant(),
-                last.plusDays(1).atStartOfDay(tenantZone).toInstant())
+        Instant first = times.stream().min(Comparator.naturalOrder()).orElseThrow();
+        Instant last = times.stream().max(Comparator.naturalOrder()).orElseThrow();
+        Duration pad = Duration.ofMinutes(Math.max(minIntervalMinutes, 0));
+        var result = new Reservations(tenantZone, ZoneId.of(plan.timezone()));
+        channels.reservedSlots(plan.tenantId(), plan.projectId(),
+                first.atZone(tenantZone).toLocalDate().atStartOfDay(tenantZone).toInstant().minus(pad),
+                last.atZone(tenantZone).toLocalDate().plusDays(1).atStartOfDay(tenantZone).toInstant().plus(pad))
                 .forEach(slot -> result.add(slot.accountId(), slot.scheduledAt()));
         return result;
+    }
+
+    /** 计划未设置最小间隔时返回 0，表示不限制。 */
+    static int minIntervalOf(PlanSchedule schedule) {
+        return schedule.minIntervalMinutes() == null ? 0 : schedule.minIntervalMinutes();
+    }
+
+    /** 按去重策略挑选下一个可用稿件：计划内不复用、账号内不复用或允许复用。 */
+    private int selectDraft(List<DraftView> drafts, String accountId, String reuse, int nextDraft,
+                            Map<String, Set<String>> usedByAccount, Set<String> usedInPlan) {
+        if (drafts.isEmpty()) {
+            return -1;
+        }
+        if ("REUSE_ALLOWED".equals(reuse)) {
+            return nextDraft % drafts.size();
+        }
+        Set<String> used = "REUSE_WITHIN_ACCOUNT".equals(reuse)
+                ? usedByAccount.getOrDefault(accountId, Set.of()) : usedInPlan;
+        for (int i = 0; i < drafts.size(); i++) {
+            if (!used.contains(drafts.get(i).id())) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static Instant scheduledAt(LocalDateTime local, ZoneId zone, Instant now, boolean immediate) {
@@ -470,7 +511,8 @@ public class PublishPreviewService {
         return null;
     }
 
-    private Conflict accountConflict(ChannelAccount account, Instant time, Reservations reservations) {
+    private Conflict accountConflict(ChannelAccount account, Instant time, Reservations reservations,
+                                     int minIntervalMinutes) {
         if (!"ACTIVE".equals(account.status()) || !"ACTIVE".equals(account.authStatus())) {
             return new Conflict("ACCOUNT_UNAVAILABLE", "账号已归档或授权不可用");
         }
@@ -479,6 +521,13 @@ public class PublishPreviewService {
         }
         if (reservations.occupied(account.id(), time)) {
             return new Conflict("SLOT_TAKEN", "该账号在此时点已有发布项");
+        }
+        Instant neighbor = reservations.tooClose(account.id(), time, minIntervalMinutes);
+        if (neighbor != null) {
+            return new Conflict("INTERVAL_TOO_SHORT", "与同账号相邻发布项（"
+                    + LocalDateTime.ofInstant(neighbor, reservations.displayZone).format(LOCAL) + "）间距 "
+                    + Duration.between(neighbor, time).abs().toMinutes() + " 分钟，小于每账号最小间隔 "
+                    + minIntervalMinutes + " 分钟");
         }
         if (reservations.used(account.id(), time) >= account.dailyLimit()) {
             return new Conflict("QUOTA_INSUFFICIENT", "账号 " + account.displayName()
@@ -492,15 +541,32 @@ public class PublishPreviewService {
 
     private static final class Reservations {
         private final ZoneId zone;
-        private final Set<ReservedSlot> slots = new HashSet<>();
+        private final ZoneId displayZone;
+        private final Map<String, TreeSet<Instant>> slotsByAccount = new HashMap<>();
         private final Map<QuotaDay, Integer> days = new HashMap<>();
 
-        Reservations(ZoneId zone) {
+        Reservations(ZoneId zone, ZoneId displayZone) {
             this.zone = zone;
+            this.displayZone = displayZone;
         }
 
         boolean occupied(String accountId, Instant time) {
-            return slots.contains(new ReservedSlot(accountId, time));
+            TreeSet<Instant> slots = slotsByAccount.get(accountId);
+            return slots != null && slots.contains(time);
+        }
+
+        /** 返回与 time 间距小于最小间隔的同账号发布项时点（前或后），没有则返回 null。 */
+        Instant tooClose(String accountId, Instant time, int minIntervalMinutes) {
+            TreeSet<Instant> slots = slotsByAccount.get(accountId);
+            if (slots == null) {
+                return null;
+            }
+            Instant previous = slots.floor(time);
+            if (previous != null && PlanExpansion.tooClose(previous, time, minIntervalMinutes)) {
+                return previous;
+            }
+            Instant next = slots.ceiling(time);
+            return next != null && PlanExpansion.tooClose(next, time, minIntervalMinutes) ? next : null;
         }
 
         int used(String accountId, Instant time) {
@@ -508,7 +574,7 @@ public class PublishPreviewService {
         }
 
         void add(String accountId, Instant time) {
-            slots.add(new ReservedSlot(accountId, time));
+            slotsByAccount.computeIfAbsent(accountId, id -> new TreeSet<>()).add(time);
             days.merge(day(accountId, time), 1, Integer::sum);
         }
 
@@ -570,8 +636,9 @@ public class PublishPreviewService {
     }
 
     private static void requireExecutionMode(PublishPlan plan) {
-        if (!List.of("MANUAL", "SERVER_ON_DUE").contains(plan.mode())) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "当前可确认人工交付或本地模拟发布计划");
+        if (!List.of("MANUAL", "SERVER_ON_DUE", "PLATFORM_NATIVE", "TERMINAL").contains(plan.mode())) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    "当前可确认人工交付、本地模拟、平台原生定时或终端执行计划");
         }
     }
 

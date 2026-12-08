@@ -6,19 +6,27 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import cn.itence.geo.channel.ChannelAccount;
+import cn.itence.geo.channel.ChannelAdapter;
+import cn.itence.geo.channel.ChannelAdapterRegistry;
+import cn.itence.geo.channel.ChannelCredentialService;
 import cn.itence.geo.channel.ChannelRepository;
 import cn.itence.geo.common.audit.AuditRecorder;
 import cn.itence.geo.common.auth.AuthenticatedOperator;
@@ -35,11 +43,15 @@ import cn.itence.geo.project.ProjectAccessGuard;
 @Component
 public class PublishExecutionService {
 
+    private static final Logger log = LoggerFactory.getLogger(PublishExecutionService.class);
+
     private final PreviewRepository items;
     private final PublishPlanRepository plans;
     private final ChannelRepository channels;
     private final ContentRepository contents;
     private final PublishGateway gateway;
+    private final ChannelAdapterRegistry adapters;
+    private final ChannelCredentialService credentials;
     private final ProjectAccessGuard guard;
     private final AuditRecorder audit;
     private final MediaStorage storage;
@@ -54,15 +66,26 @@ public class PublishExecutionService {
     @Value("${geo.publish.retry-backoff-seconds:300}")
     private long retryBackoffSeconds;
 
+    @Value("${geo.publish.native-window-minutes:1440}")
+    private long nativeWindowMinutes;
+
+    @Value("${geo.publish.native-query-interval-seconds:180}")
+    private long nativeQueryIntervalSeconds;
+
+    @Value("${geo.publish.native-query-timeout-hours:24}")
+    private long nativeQueryTimeoutHours;
+
     public PublishExecutionService(PreviewRepository items, PublishPlanRepository plans, ChannelRepository channels,
-                                   ContentRepository contents, PublishGateway gateway, ProjectAccessGuard guard,
-                                   AuditRecorder audit, MediaStorage storage,
-                                   PlatformTransactionManager transactionManager) {
+                                   ContentRepository contents, PublishGateway gateway, ChannelAdapterRegistry adapters,
+                                   ChannelCredentialService credentials, ProjectAccessGuard guard, AuditRecorder audit,
+                                   MediaStorage storage, PlatformTransactionManager transactionManager) {
         this.items = items;
         this.plans = plans;
         this.channels = channels;
         this.contents = contents;
         this.gateway = gateway;
+        this.adapters = adapters;
+        this.credentials = credentials;
         this.guard = guard;
         this.audit = audit;
         this.storage = storage;
@@ -113,7 +136,7 @@ public class PublishExecutionService {
         Instant now = Instant.now();
         switch (action) {
             case PAUSE -> {
-                if (!List.of("SCHEDULED", "ACTIVE", "PAUSED").contains(old)) {
+                if (!List.of("READY", "SCHEDULED", "ACTIVE", "PAUSED").contains(old)) {
                     throw new BusinessException(ErrorCode.CONFLICT, "当前计划不能暂停");
                 }
                 next = "PAUSED";
@@ -122,7 +145,8 @@ public class PublishExecutionService {
                 if (!"PAUSED".equals(old)) {
                     throw new BusinessException(ErrorCode.CONFLICT, "只有已暂停的计划可以恢复");
                 }
-                next = executionStatus(planId);
+                // 终端计划恢复后回到待启动：发放发送许可由在线终端重新启动触发，不由服务端代劳
+                next = "TERMINAL".equals(plan.mode()) ? "READY" : executionStatus(planId);
             }
             case STOP -> {
                 if (!List.of("READY", "SCHEDULED", "ACTIVE", "PAUSED", "STOPPED").contains(old)) {
@@ -159,7 +183,7 @@ public class PublishExecutionService {
             return;
         }
         PublishGateway.DeliveryResult result = deliverSafely(dispatch.request());
-        tx.execute((org.springframework.transaction.support.TransactionCallback<Void>) status -> {
+        tx.execute((TransactionCallback<Void>) status -> {
             plans.lockById(item.planId());
             applyResult(dispatch.item(), dispatch.businessKey() + "-" + UUID.randomUUID(), result, true);
             return null;
@@ -232,6 +256,36 @@ public class PublishExecutionService {
         });
     }
 
+    public record ExecutorResultView(String itemId, String status, boolean duplicate) {
+    }
+
+    /**
+     * 归并终端回执：与渠道回执共用状态守卫与事件去重。
+     * outcome 取 DELIVERED / REJECTED / UNKNOWN / BLOCKED；BLOCKED 保留额度占用，等人工处理后显式重试。
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public ExecutorResultView applyExecutorResult(String eventId, PreviewRepository.ClaimedItem item, String outcome,
+                                                  String externalId, String receiptUrl, String note, Instant publishedAt,
+                                                  boolean allowRetry) {
+        plans.lockById(item.planId());
+        Instant now = Instant.now();
+        boolean applied = switch (outcome) {
+            case "DELIVERED" -> items.reportSuccess(item, eventId, externalId, receiptUrl, note, publishedAt, now);
+            case "BLOCKED" -> items.markBlocked(item, eventId, note == null ? "终端上报阻塞" : note, now);
+            case "REJECTED" -> {
+                boolean stopped = plans.findById(item.planId()).filter(p -> "STOPPED".equals(p.status())).isPresent();
+                Instant retryAfter = allowRetry && !stopped && item.attempts() < maxAttempts
+                        ? now.plusSeconds(retryBackoffSeconds) : null;
+                yield items.reportFailure(item, eventId, note, now, retryAfter);
+            }
+            default -> items.reportUnknown(item, eventId, note, now);
+        };
+        if (applied) {
+            refreshPlan(item.planId());
+        }
+        return new ExecutorResultView(item.id(), items.currentStatus(item.id()), !applied);
+    }
+
     private void applyResult(PreviewRepository.ClaimedItem item, String eventId, PublishGateway.DeliveryResult result,
                              boolean allowRetry) {
         Instant now = Instant.now();
@@ -291,6 +345,203 @@ public class PublishExecutionService {
             }
         }
         return released;
+    }
+
+    // ------------------------------------------------------------------ 平台原生定时
+
+    /**
+     * 原生定时：在提交窗口内提前提交，保存平台排期计划标识并进入已提交。
+     * 计划时点已过的项改为立即提交，避免 Worker 停机或重试退避跨过窗口后永久滞留。
+     * 认领与结果归并各自成事务，投递在事务外执行，与本地到点链路一致。
+     */
+    public int submitNativeBatch(String tenantId) {
+        Instant now = Instant.now();
+        List<PreviewRepository.ClaimedItem> claimed = tx.execute(status -> items.claimNativeDue(tenantId, now,
+                Duration.ofMinutes(nativeWindowMinutes), Duration.ofSeconds(leaseTtlSeconds), "worker"));
+        if (claimed == null || claimed.isEmpty()) {
+            return 0;
+        }
+        int submitted = 0;
+        for (PreviewRepository.ClaimedItem item : claimed) {
+            Dispatch dispatch = tx.execute(status -> prepareAndBegin(item));
+            if (dispatch == null) {
+                continue;
+            }
+            Instant scheduledAt = item.scheduledAt().isAfter(now) ? item.scheduledAt() : now;
+            if (item.scheduledAt().isBefore(now.minus(Duration.ofHours(1)))) {
+                log.warn("原生定时项已过计划时点，改为立即提交 item={} scheduledAt={}", item.id(), item.scheduledAt());
+            }
+            ChannelAdapter adapter = adapters.forChannel(dispatch.request().channel());
+            ChannelAdapter.SubmitResult submit;
+            try {
+                var check = adapter.validateContent(new ChannelAdapter.ContentRequest(item.contentType(),
+                        dispatch.request().draftTitle(), dispatch.request().description(), List.of()));
+                submit = check.valid()
+                        ? adapter.submit(new ChannelAdapter.SubmitRequest(item.id(),
+                                dispatch.request().accountIdentifier(), dispatch.request().channel(),
+                                item.contentType(), dispatch.request().draftTitle(),
+                                dispatch.request().description(), dispatch.businessKey(),
+                                accessToken(dispatch.request().channelAccountId()), scheduledAt))
+                        : ChannelAdapter.SubmitResult.rejected("内容校验未通过: " + String.join("; ", check.issues()));
+            } catch (RuntimeException ex) {
+                submit = ChannelAdapter.SubmitResult.unknown("提交异常: " + ex.getMessage());
+            }
+            String eventId = dispatch.businessKey() + "-" + UUID.randomUUID().toString().substring(0, 8);
+            ChannelAdapter.SubmitResult outcome = submit;
+            tx.execute((TransactionCallback<Void>) status -> {
+                plans.lockById(item.planId());
+                applyNativeResult(dispatch.item(), eventId, outcome, now);
+                return null;
+            });
+            if (outcome.outcome() == ChannelAdapter.Outcome.DELIVERED) {
+                submitted++;
+            }
+        }
+        return submitted;
+    }
+
+    /**
+     * 查询原生定时已提交项的结果，推进到已发布或失败。
+     * 只查询计划时点已到且查询退避到期的项；单条失败不影响同批其他项。
+     */
+    public int queryNativeResults(String tenantId) {
+        Instant now = Instant.now();
+        List<PreviewRepository.NativeSubmitted> submitted = items.listSubmittedForQuery(tenantId, now,
+                Duration.ofSeconds(nativeQueryIntervalSeconds), 100);
+        int applied = 0;
+        for (PreviewRepository.NativeSubmitted row : submitted) {
+            PreviewRepository.ClaimedItem item = row.item();
+            String platformKey = row.platformPlanId() == null || row.platformPlanId().isBlank()
+                    ? item.id() : row.platformPlanId();
+            try {
+                ChannelAccount account = channels.findAccount(item.channelAccountId()).orElse(null);
+                if (account == null) {
+                    items.noteError(item.id(), "账号不存在，无法查询平台结果", now);
+                    items.markQueryAttempt(item.id(), now);
+                    continue;
+                }
+                if (item.scheduledAt().plus(Duration.ofHours(nativeQueryTimeoutHours)).isBefore(now)) {
+                    tx.execute((TransactionCallback<Void>) status -> {
+                        plans.lockById(item.planId());
+                        items.reportUnknown(item, "query-timeout-" + UUID.randomUUID(),
+                                "平台超过 " + nativeQueryTimeoutHours + " 小时未回传发布结果，转人工对账", now);
+                        refreshPlan(item.planId());
+                        return null;
+                    });
+                    continue;
+                }
+                ChannelAdapter adapter = adapters.forChannel(account.channel());
+                var query = adapter.queryResult(new ChannelAdapter.QueryRequest(platformKey,
+                        account.accountIdentifier(), account.channel()));
+                boolean pending = query.outcome() == ChannelAdapter.QueryOutcome.PENDING;
+                items.markQueryAttempt(item.id(), now);
+                if (pending) {
+                    continue;
+                }
+                PublishGateway.DeliveryResult result = switch (query.outcome()) {
+                    case DELIVERED -> new PublishGateway.DeliveryResult(PublishGateway.Outcome.DELIVERED,
+                            query.externalId() == null || query.externalId().isBlank()
+                                    ? platformKey : query.externalId(),
+                            query.receiptUrl(), null, null,
+                            query.publishedAt() == null ? now : query.publishedAt());
+                    case REJECTED -> PublishGateway.DeliveryResult.failed(query.error());
+                    case UNKNOWN, PENDING -> PublishGateway.DeliveryResult.unknown(query.error());
+                };
+                tx.execute((TransactionCallback<Void>) status -> {
+                    plans.lockById(item.planId());
+                    applyResult(item, "query-" + UUID.randomUUID(), result, false);
+                    return null;
+                });
+                applied++;
+            } catch (RuntimeException ex) {
+                log.error("原生定时结果查询失败 item={} platformPlan={}", item.id(), platformKey, ex);
+                items.markQueryAttempt(item.id(), now);
+            }
+        }
+        return applied;
+    }
+
+    /** 计划已停止但平台仍持有排期：按适配器的取消能力撤销，撤销不了就留痕等人工处理。 */
+    public int cancelNativeForStoppedPlans() {
+        Instant now = Instant.now();
+        int canceled = 0;
+        // 撤销失败或不支持撤销的项会一直留在已提交，按查询间隔退避重试，避免每轮恢复都重写同一条错误
+        List<PreviewRepository.NativeSubmitted> stopped = items.listStoppedSubmittedNative(now,
+                Duration.ofSeconds(nativeQueryIntervalSeconds), 100);
+        for (PreviewRepository.NativeSubmitted row : stopped) {
+            PreviewRepository.ClaimedItem item = row.item();
+            String platformKey = row.platformPlanId() == null || row.platformPlanId().isBlank()
+                    ? item.id() : row.platformPlanId();
+            try {
+                ChannelAccount account = channels.findAccount(item.channelAccountId()).orElse(null);
+                if (account == null) {
+                    items.noteError(item.id(), "账号不存在，无法撤销平台排期", now);
+                    items.markQueryAttempt(item.id(), now);
+                    continue;
+                }
+                ChannelAdapter adapter = adapters.forChannel(account.channel());
+                if (!adapter.supportsCancel()) {
+                    items.noteError(item.id(), "该渠道不支持撤销平台排期，平台仍会按原排期发布", now);
+                    items.markQueryAttempt(item.id(), now);
+                    continue;
+                }
+                var result = adapter.cancel(new ChannelAdapter.CancelRequest(platformKey,
+                        account.accountIdentifier(), account.channel()));
+                if (result.canceled()) {
+                    tx.execute((TransactionCallback<Void>) status -> {
+                        plans.lockById(item.planId());
+                        items.markFinished(item.id(), "CANCELED", "计划已停止，平台排期已撤销", now);
+                        refreshPlan(item.planId());
+                        return null;
+                    });
+                    canceled++;
+                } else {
+                    items.noteError(item.id(), "撤销平台排期失败：" + (result.error() == null ? "平台未确认" : result.error()),
+                            now);
+                    items.markQueryAttempt(item.id(), now);
+                }
+            } catch (RuntimeException ex) {
+                log.error("撤销原生定时排期失败 item={} platformPlan={}", item.id(), platformKey, ex);
+                items.noteError(item.id(), "撤销平台排期异常：" + ex.getMessage(), now);
+                items.markQueryAttempt(item.id(), now);
+            }
+        }
+        return canceled;
+    }
+
+    private void applyNativeResult(PreviewRepository.ClaimedItem item, String eventId,
+                                   ChannelAdapter.SubmitResult submit, Instant now) {
+        switch (submit.outcome()) {
+            case DELIVERED -> {
+                if (submit.platformPlanId() == null || submit.platformPlanId().isBlank()) {
+                    // 没有平台排期标识就无法跟踪结果，按结果不明处理，禁止自动重发
+                    items.reportUnknown(item, eventId, "平台已接收但未返回排期计划标识，无法跟踪发布结果", now);
+                } else if (items.setPlatformPlan(item.id(), submit.platformPlanId(), item.leaseEpoch(), now) == 1) {
+                    items.updateAttemptOutcome(item.id(), item.leaseEpoch(), "SUBMITTED", submit.externalId(),
+                            submit.receiptUrl(), null, null, eventId, now, now);
+                } else {
+                    // 平台已排期、本地却没接上（租约过期转待确认等）：补写标识并转待确认，
+                    // 否则这条排期在系统里既查不到也撤不了，还会被当成"未发出"重新提交
+                    String reason = "平台已接收排期（平台计划标识 " + submit.platformPlanId()
+                            + "），但本地租约已失效或被停止，需人工对账";
+                    log.error("原生定时排期标识未能落入派发中的发布项 item={} platformPlan={}", item.id(),
+                            submit.platformPlanId());
+                    items.markPlatformOrphan(item, eventId, submit.platformPlanId(), reason, now);
+                }
+            }
+            case REJECTED -> {
+                boolean stopped = plans.findById(item.planId()).filter(p -> "STOPPED".equals(p.status())).isPresent();
+                Instant retryAfter = !stopped && item.attempts() < maxAttempts
+                        ? now.plusSeconds(retryBackoffSeconds) : null;
+                items.reportFailure(item, eventId, submit.error(), now, retryAfter);
+            }
+            case UNKNOWN -> items.reportUnknown(item, eventId, submit.error(), now);
+        }
+        refreshPlan(item.planId());
+    }
+
+    private String accessToken(String channelAccountId) {
+        return credentials.find(channelAccountId).map(ChannelCredentialService.Credential::token).orElse(null);
     }
 
     // ------------------------------------------------------------------ 人工回执
@@ -359,8 +610,8 @@ public class PublishExecutionService {
         if (plans.findById(detail.planId()).filter(p -> "STOPPED".equals(p.status())).isPresent()) {
             throw new BusinessException(ErrorCode.CONFLICT, "计划已停止");
         }
-        if (!List.of("FAILED", "RETRY_WAIT").contains(detail.status())) {
-            throw new BusinessException(ErrorCode.CONFLICT, "只有失败或等待重试的发布项可以重试");
+        if (!List.of("FAILED", "RETRY_WAIT", "BLOCKED").contains(detail.status())) {
+            throw new BusinessException(ErrorCode.CONFLICT, "只有失败、等待重试或阻塞的发布项可以重试");
         }
         if ("FAILED".equals(detail.status())) {
             requireAvailableQuota(operator.tenantId(), detail);
@@ -375,7 +626,7 @@ public class PublishExecutionService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public RecordView skip(AuthenticatedOperator operator, String itemId) {
         PreviewRepository.ItemDetail detail = requireItem(operator, itemId);
-        if (!List.of("PENDING", "MANUAL_REQUIRED", "FAILED", "RETRY_WAIT").contains(detail.status())) {
+        if (!List.of("PENDING", "MANUAL_REQUIRED", "FAILED", "RETRY_WAIT", "BLOCKED").contains(detail.status())) {
             throw new BusinessException(ErrorCode.CONFLICT, "当前状态不可跳过: " + detail.status());
         }
         items.markFinished(itemId, "SKIPPED", "人工跳过", Instant.now());
@@ -409,6 +660,41 @@ public class PublishExecutionService {
         audit.record(new AuditRecorder.AuditEntry(operator.tenantId(), operator.memberId(), "publish.reconciled",
                 "publish_item", itemId, null, Map.of("conclusion", normalized, "reason", reason == null ? "" : reason)));
         return new RecordView(items.findItemDetail(itemId), items.listAttempts(itemId));
+    }
+
+    public record BatchReconcileItem(String itemId, String conclusion, String reason, String externalId,
+                                    String receiptUrl, Instant publishedAt) {
+    }
+
+    /** 批量对账：对多条待确认项逐条核对，任一失败即整体回滚并返回逐条结果。 */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public List<RecordView> batchReconcile(AuthenticatedOperator operator, List<BatchReconcileItem> commands) {
+        Map<String, BatchReconcileItem> unique = new LinkedHashMap<>();
+        for (BatchReconcileItem command : commands) {
+            if (command.itemId() != null && !command.itemId().isBlank()) {
+                unique.putIfAbsent(command.itemId(), command);
+            }
+        }
+        List<RecordView> results = new ArrayList<>();
+        for (BatchReconcileItem command : unique.values()) {
+            results.add(reconcile(operator, command.itemId(), command.conclusion(), command.reason(),
+                    command.externalId(), command.receiptUrl(), command.publishedAt()));
+        }
+        return results;
+    }
+
+    /** 批量重试：对多条失败或等待重试项重新排队，逐条复核额度。 */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public List<RecordView> batchRetry(AuthenticatedOperator operator, List<String> itemIds) {
+        List<String> unique = new ArrayList<>(new LinkedHashSet<>(itemIds));
+        List<RecordView> results = new ArrayList<>();
+        for (String itemId : unique) {
+            if (itemId == null || itemId.isBlank()) {
+                continue;
+            }
+            results.add(retry(operator, itemId));
+        }
+        return results;
     }
 
     // ------------------------------------------------------------------ 凭证

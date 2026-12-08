@@ -76,8 +76,21 @@ geo:
     lease-ttl-seconds: ${GEO_PUBLISH_LEASE_TTL_SECONDS:120}
     max-attempts: ${GEO_PUBLISH_MAX_ATTEMPTS:3}
     retry-backoff-seconds: ${GEO_PUBLISH_RETRY_BACKOFF_SECONDS:300}
+    # 平台原生定时的提前提交窗口（分钟），在计划时点前该窗口内提交
+    native-window-minutes: ${GEO_PUBLISH_NATIVE_WINDOW_MINUTES:1440}
+    # 原生定时结果查询的退避间隔（秒），同一发布项两次查询至少间隔该时长
+    native-query-interval-seconds: ${GEO_PUBLISH_NATIVE_QUERY_INTERVAL_SECONDS:180}
+    # 原生定时结果查询的超时（小时），超过计划时点该时长仍未回传结果则转人工对账
+    native-query-timeout-hours: ${GEO_PUBLISH_NATIVE_QUERY_TIMEOUT_HOURS:24}
     recover-interval-ms: ${GEO_PUBLISH_RECOVER_INTERVAL_MS:15000}
     recover-initial-delay-ms: ${GEO_PUBLISH_RECOVER_INITIAL_DELAY_MS:10000}
+  executor:
+    # 终端执行：最低版本、配对码时效、离线判定、单次认领数量与设备租约
+    min-version: ${GEO_EXECUTOR_MIN_VERSION:1.0.0}
+    pair-code-ttl-minutes: ${GEO_EXECUTOR_PAIR_CODE_TTL_MINUTES:15}
+    offline-seconds: ${GEO_EXECUTOR_OFFLINE_SECONDS:90}
+    claim-limit: ${GEO_EXECUTOR_CLAIM_LIMIT:5}
+    lease-seconds: ${GEO_EXECUTOR_LEASE_SECONDS:300}
   creation:
     poll-interval-ms: ${GEO_CREATION_POLL_INTERVAL_MS:2000}
     initial-delay-ms: ${GEO_CREATION_INITIAL_DELAY_MS:3000}

@@ -39,7 +39,7 @@ public class ChannelPublishGateway implements PublishGateway {
                 .orElse(null);
         var submit = adapter.submit(new ChannelAdapter.SubmitRequest(request.itemId(), request.accountIdentifier(),
                 request.channel(), request.contentType(), request.draftTitle(), request.description(),
-                request.businessKey() == null ? "" : request.businessKey(), accessToken));
+                request.businessKey() == null ? "" : request.businessKey(), accessToken, null));
         return switch (submit.outcome()) {
             case DELIVERED -> DeliveryResult.delivered(submit.externalId(), submit.receiptUrl());
             case REJECTED -> DeliveryResult.failed(submit.error());

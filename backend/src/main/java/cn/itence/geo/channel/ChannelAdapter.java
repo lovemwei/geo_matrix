@@ -51,7 +51,7 @@ public interface ChannelAdapter {
 
     /** 提交请求：accessToken 由调用方从账号的加密引用解密后传入，真实平台必需，本地替身忽略。 */
     record SubmitRequest(String itemId, String accountIdentifier, String channel, String contentType,
-                         String title, String description, String businessKey, String accessToken) {
+                         String title, String description, String businessKey, String accessToken, Instant scheduledAt) {
     }
 
     record SubmitResult(Outcome outcome, String externalId, String receiptUrl, String platformPlanId,
@@ -69,10 +69,27 @@ public interface ChannelAdapter {
         }
     }
 
+    /**
+     * 结果查询的独立状态：与提交三态不同，查询需要表达"平台已排期但尚未发布"。
+     * PENDING 由调用方保持已提交状态并延后重查，不得据此改写发布项结果。
+     */
+    enum QueryOutcome {
+        /** 平台已发布，返回作品标识。 */
+        DELIVERED,
+        /** 平台已接收排期或仍在处理中，稍后重查。 */
+        PENDING,
+        /** 平台明确未发布，可重试。 */
+        REJECTED,
+        /** 查询本身无法判定，转待确认。 */
+        UNKNOWN
+    }
+
     record QueryRequest(String externalId, String accountIdentifier, String channel) {
     }
 
-    record ResultQuery(Outcome outcome, String externalId, String receiptUrl, String error) {
+    /** 查询结果：publishedAt 为平台回传的实际发布时间，缺失时由调用方按约定处理。 */
+    record ResultQuery(QueryOutcome outcome, String externalId, String receiptUrl, Instant publishedAt,
+                       String error) {
     }
 
     record Event(String eventId, String itemId, String result, String externalId, String receiptUrl,

@@ -67,14 +67,21 @@ public class StubChannelAdapter implements ChannelAdapter {
             return SubmitResult.rejected("替身模拟：平台明确拒绝本次提交");
         }
         String externalId = "stub-" + UUID.randomUUID().toString().substring(0, 8);
+        if (request.scheduledAt() != null) {
+            // 原生定时：平台接收排期并返回计划标识，作品尚未发布
+            return SubmitResult.delivered(externalId,
+                    "https://receipt.local.example/" + request.accountIdentifier() + "/" + externalId,
+                    "stub-native-" + UUID.randomUUID().toString().substring(0, 8));
+        }
         return SubmitResult.delivered(externalId,
                 "https://receipt.local.example/" + request.accountIdentifier() + "/" + externalId, null);
     }
 
     @Override
     public ResultQuery queryResult(QueryRequest request) {
-        return new ResultQuery(Outcome.DELIVERED, request.externalId(),
-                "https://receipt.local.example/" + request.accountIdentifier() + "/" + request.externalId(), null);
+        return new ResultQuery(QueryOutcome.DELIVERED, request.externalId(),
+                "https://receipt.local.example/" + request.accountIdentifier() + "/" + request.externalId(),
+                Instant.now(), null);
     }
 
     @Override

@@ -125,6 +125,7 @@ export const menuTree: MenuNode[] = [
     children: [
       planLeaf('IMAGE_POST', 'publish', '图文发布'),
       planLeaf('VIDEO', 'publish', '视频发布'),
+      { key: 'executors', title: '执行终端', to: { path: '/executors' } },
     ],
   },
   {

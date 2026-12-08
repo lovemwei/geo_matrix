@@ -33,12 +33,15 @@ public class PublishExecutor {
     public void tick() {
         try {
             service.releaseExpiredLeases();
+            int nativeSubmitted = service.submitNativeBatch(null);
             List<PreviewRepository.ClaimedItem> claimed = service.claimBatch(BATCH);
             for (PreviewRepository.ClaimedItem item : claimed) {
                 service.execute(item);
             }
-            if (!claimed.isEmpty()) {
-                log.info("发布执行：本轮处理 {} 条", claimed.size());
+            int nativeQueried = service.queryNativeResults(null);
+            if (!claimed.isEmpty() || nativeSubmitted > 0 || nativeQueried > 0) {
+                log.info("发布执行：本地处理 {} 条，原生提交 {} 条，原生查询 {} 条",
+                        claimed.size(), nativeSubmitted, nativeQueried);
             }
         } catch (RuntimeException ex) {
             log.error("发布执行轮询失败", ex);
@@ -51,8 +54,10 @@ public class PublishExecutor {
         try {
             int handled = service.recoverExpired();
             int replayed = replay.replay(null, 100);
-            if (handled > 0 || replayed > 0) {
-                log.info("发布恢复：租约与重试处理 {} 项，事件重放 {} 条", handled, replayed);
+            int canceled = service.cancelNativeForStoppedPlans();
+            if (handled > 0 || replayed > 0 || canceled > 0) {
+                log.info("发布恢复：租约与重试处理 {} 项，事件重放 {} 条，撤销平台排期 {} 项",
+                        handled, replayed, canceled);
             }
         } catch (RuntimeException ex) {
             log.error("发布恢复扫描失败", ex);

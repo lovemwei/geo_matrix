@@ -1,5 +1,92 @@
 # GEO 智推矩阵变更记录
 
+## 2026-12-08 · 审核修复：终端执行与原生定时的异常路径
+
+对未提交改动的审核结论逐条落地。修的是"异常路径丢数据 / 丢口径"，不改变正常链路的行为。
+
+### 交付导出口径
+
+- `PublishRecordQuery.source` 补齐 `TERMINAL`（终端执行）与 `SERVER_ON_DUE`（服务端到点，本地模拟），未知模式不再被标成"模拟执行"。此前终端发布的项在交付 CSV 的来源列与来源×状态计数里被算作本地替身。
+
+### 原生定时：平台已排期却没接上本地
+
+- `PreviewRepository.setPlatformPlan` 改为返回更新行数。提交成功后若该项已不在 `DISPATCHING`（租约过期被恢复扫描转待确认、计划被停止等），不再无条件把尝试写成 `SUBMITTED`。
+- 新增 `markPlatformOrphan`：把平台排期标识补写进发布项、转待确认并把原因写进 `last_error`；同时 `log.error` 记录发布项与平台标识。此前这种情况下平台侧已有排期、本地既查不到也撤不了，还会被当成"未发出"重新提交。
+- 停止计划的撤销扫描改为按 `GEO_PUBLISH_NATIVE_QUERY_INTERVAL_SECONDS` 退避（复用 `last_query_at`）：渠道不支持撤销或撤销失败时不再每 15 秒重写同一条 `last_error`，头部积压项也不会饿死后面的项。
+
+### 终端执行
+
+- 新增 `POST /api/v1/publish-attempts/{attemptId}/extend`：发布耗时超过租约时续租，只延长 `lease_expires_at`，不改状态、不增尝试、不改业务键；租约代数不符、计划不在进行中或尝试已不在提交中返回 409。此前租约（默认 300 秒）到期即转待确认，设备后到的回传一律 409，成功的发布事实会丢。
+- 版本号与平台名按列宽收敛：新增 `ExecutorCodes.sanitizeVersion`（只保留 `[0-9A-Za-z._+-]`，截断 32 字符），配对与心跳都过一遍；平台名只保留大写字母、数字与下划线，空值回落 `OTHER`。此前超长或带分隔符的取值在严格模式下触发 1406，请求直接 500。
+- 版本比较不再抛解析异常：数字段超过 9 位按上限处理（设备可控输入）。
+- 心跳去掉未使用的 `state` 入参（在线由心跳时间判定），并把版本过低的原因写入设备的 `last_error`；`touchHeartbeat` 不再每轮清空 `last_error`，执行终端页的"最近错误"列从此有内容。
+- 配对时回填 `executor_device.pair_code_id`（此前恒为 NULL），与配对码侧的 `device_id` 互为追溯。
+- 去掉 `updateGrants` 里嵌套的 `TransactionTemplate`（外层已有事务），并移除随之无用的字段与导入。
+
+### 管理端
+
+- 发布记录的"重试"放开 `RETRY_WAIT` 与 `BLOCKED`，"跳过"与"批量重试"补上 `BLOCKED`。此前设备上报阻塞后，页面上没有任何重排队入口，只能手工调接口。
+
+### 测试
+
+- 新增单元 2 项：版本归一化（截断与字符过滤）、超长数字段不抛异常（`ExecutorCodesTest` 4→6）。
+- 新增集成 2 项：两台终端并发认领只有一方拿到（`FOR UPDATE ... SKIP LOCKED` 的真正证据，此前"双设备"用例是串行的）、发布中可续租且回传后不能再续租（`TerminalExecutionIntegrationTest` 6→8）。
+- 删除与 `post` 同体的 `postRaw` 死代码。
+
+### 验证
+
+- `mvn -o -f backend/pom.xml test`（本机 MySQL）：`Tests run: 178, Failures: 0, Errors: 0, Skipped: 16`。
+- 不配置数据库：`Tests run: 178, Skipped: 88`，执行的 90 项全过。
+- 受影响的集成套件单独复跑：Terminal 8、PlatformNative 3、Batch 3、Preview 12、Monitoring 3、PublishExecution 4、PublishPlanDraft 8 全过。
+- 前端 `npm run typecheck` 与 `npm run build` 通过。
+
+### 遗留
+
+- 撤销设备不作废已签发未使用的配对码：作废会误伤同一项目里其他人的配对会话，是否按项目或按操作者作废需产品决定，暂按"配对码只在签发人视图可见、15 分钟内有效"处理。
+- 平台已排期但本地租约早已失效、且该项已被人工重试的情况下，`markPlatformOrphan` 因状态守卫不会覆盖（只留 `log.error`）；彻底解决需要给发布项加"平台侧已排期"独立标记，随 P3 一起做。
+- 监控的"需人工介入"计数仍是无日期上界的桶聚合（按项目全量扫），量级上来后再改成按状态走 `idx_item_due`；本次不动口径，避免计数与列表定义漂移。
+
+## 2026-12-08 · 账号最小发布间隔（S2 预览与确认补齐）
+
+计划新增"账号最小间隔"：预览标出同账号相邻两条发布项间距不足的候选，确认时复核。对应设计文档 8.1（允许分配每账号发布间隔）、8.2（标出间隔过短）与确认时"核对现存有效项的时段与最小间隔"，关闭 S2 待验收项里的"账号最小间隔策略"。
+
+### 数据
+
+- 无迁移。排期规则存于 `publish_plan.schedule_json`，`PlanSchedule` 增 `minIntervalMinutes`（1～1440，留空不限制），三种排期方式（立即、单次、周期）都可设置；版本快照随之带上该字段。
+
+### 处理
+
+- 间距判定为纯函数 `PlanExpansion.tooClose(a, b, minutes)`：间距小于最小间隔才算冲突，恰好等于视为满足；未设置（≤0）恒不冲突。
+- 预览：`accountConflict` 在时点占用之后、额度之前判定。计划内按时间顺序贪心——冲突的候选不占用时段，所以 10:00、10:10、10:30 设 15 分钟时只标 10:10，10:30 仍可发布。
+- 跨计划：现存有效发布项的查询窗口两端各外扩一个最小间隔，首日零点之前、末日之后的相邻项也能看到（跨零点场景）。额度按"同一天"计数，不受外扩影响。
+- 确认：复用同一判定，且在锁账号之后读取现存项，预览后被其他计划占到临近时点的返回 409 `PREVIEW_STALE`，重新预览可见冲突。
+- `Reservations` 的时段集合由 `HashSet` 改为按账号分组的时间有序树，判定用 floor/ceiling 取相邻项，避免逐个比较。
+
+### 接口
+
+- `POST /publish-plans`、`PATCH /publish-plans/{id}` 的 `schedule.minIntervalMinutes`；超出范围返回 400"每账号最小发布间隔需在 1 到 1440 分钟之间，留空表示不限制"。
+- 预览候选新增冲突码 `INTERVAL_TOO_SHORT`，消息形如"与同账号相邻发布项（10:00）间距 10 分钟，小于每账号最小间隔 15 分钟"。
+
+### 管理端
+
+- 计划表单新增"账号最小间隔"（数字框，留空不限制，上限夹到 1440），提示写明它与"间隔"（生成时点的间隔）的区别。标签用 6 个字，7 个字会在 108px 的标签列折行。
+- 计划列表的排期摘要追加"每账号间隔 ≥ N 分钟"。
+- 预览汇总标签由英文冲突码改为中文名（间隔过短、时点已占用、额度不足、账号不可用、发布已关闭、时点已过、缺少稿件、素材不可用、文案不足、图片不足），未知码原样显示。
+
+### 验证
+
+- `mvn -o -f backend/pom.xml test`（本机 MySQL 3307 + s3proxy）：`Tests run: 174, Failures: 0, Errors: 0, Skipped: 0`（基线 164 + 新增 10）。
+- 新增单元 4 项：三种排期方式都保留该字段、0 与 1441 被拒；间距判定的对称与边界（14 分钟冲突、15 分钟放行、未设置不冲突）。
+- 新增集成 6 项（真实 MySQL）：计划内贪心（3 个时点只标中间一个，确认后落 10:00 与 10:30）、未设置时候选相邻不冲突、跨计划前后两侧（已有 10:00，则 09:50 与 10:05 冲突、10:15 可发布）、跨零点（前日 23:55 与次日 00:05）、预览后确认复核（返回 409 `PREVIEW_STALE` 且不落发布项）、草稿拒绝越界值。
+- 前端 `npm run build`（vue-tsc + vite）通过。
+- 无头 Chrome 走查发布计划页：新建弹窗显示该字段与提示，默认留空，输入 45、超上限夹到 1440、清空均正常；对既有草稿改为 30 并保存后列表摘要显示"每账号间隔 ≥ 30 分钟"，预览弹窗汇总标签显示中文"账号不可用 × 1"；零运行时错误。截图 `.local/min-interval-form.png`、`.local/min-interval-preview.png`。
+
+### 遗留
+
+- 间隔是计划级的，没有账号级或租户级默认值；未设置的计划不限制。是否给租户一个保守默认值，随 D06（额度默认值）一起定。
+- 只在预览与确认时判定；失败项重试、人工回执等后续动作不再复核间隔。
+- 页面走查用的是开发库里既有的草稿"幂等计划"（项目"甲"）：冒烟给它增加了 4 个版本（改间隔两次、还原两次），排期已还原为原样。
+
 ## 2026-12-02 · 工作台与基础交付导出
 
 - 工作台按项目和租户日期显示发布概况、当日发布项及账号状态。卡片跳转同日期和状态分类的明细。成功按回执确认时间计，其他项按计划时间计，模拟结果单列。
@@ -785,3 +872,134 @@ GitHub release 直链在当前网络被拦（连接中断/410），Docker 又不
 - 授权会话：完成时校验一次性 state（常量时间比较）、事务内 `FOR UPDATE` 行锁加状态更新计数，杜绝重复完成；撤销作废待完成会话；`complete` 与 `start` 统一要求计划编辑权限；`projectId` 校验账号归属。
 - 清理：删除重复的 `ChannelService.revoke`、未被调用的 `accountTokenRef`、`accountAuthExpiresAt`、`findByState`，以及测试里未使用的 `postRaw` 与 `tenantId`；`redirect_uri` 由 `GEO_CHANNEL_REDIRECT_URI` 真实填充。
 - 遗留：抖音适配仍为骨架，真实提交/查询/回调需平台凭据与测试账号验证后接入；平台原生定时与终端执行仍未接入。
+
+## 2026-12-03 · P2 矩阵扩展：平台原生定时、视频去重与需人工介入通知
+
+### 数据（V16）
+
+- `publish_item` 增 `platform_plan_id`：平台原生排期计划标识，提交成功后写入，非原生定时为空。
+
+### 平台原生定时（PLATFORM_NATIVE）
+
+- `PlanValidation.requireExecutionMode` 与预览确认放开 `PLATFORM_NATIVE`。
+- `PreviewRepository.claimNativeDue`：在提前提交窗口（`geo.publish.native-window-minutes`，默认 1440 分钟）内原子认领 `PENDING` 的原生定时项并写租约。
+- `PublishExecutionService.submitNativeBatch`：短事务发放发送许可 → 事务外经适配接口提交（携带计划时点）→ 事务内保存 `platformPlanId` 并置 `SUBMITTED`，结果三态归并。
+- `PublishExecutionService.queryNativeResults`：周期性查询 `SUBMITTED` 项，平台确认后写入实际发布时间并置 `SUCCEEDED`。
+- `PublishExecutor` 的执行轮次同时触发原生提交与查询。
+
+### 视频去重
+
+- 预览的稿件分配按 `mediaReuse` 去重：`NO_REUSE_IN_PLAN` 计划内不复用、`REUSE_WITHIN_ACCOUNT` 账号内不复用、`REUSE_ALLOWED` 允许复用；不足时标 `NO_DRAFT`。
+
+### 需人工介入通知
+
+- `GET /api/v1/monitoring/needs-attention?projectId=` 按待确认、待人工处理、异常三类返回数量与最近条目，供工作台优先提示。
+
+### 验证
+
+- `mvn -f backend/pom.xml test`：**150 项通过**（新增原生定时与视频去重集成 2 项）。
+- 前端 `npm run build`（vue-tsc + vite）通过，计划页启用平台原生定时选项。
+- 遗留：原生定时的真实提交与查询仍由替身承载，待平台凭据与提交窗口实测后接入真实适配；终端执行仍未接入。
+
+## 2026-12-03 · P2 收尾：批量对账、批量重试与通知汇总
+
+### 批量操作
+
+- `PublishExecutionService.batchReconcile`：对多条待确认项逐条核对，同一事务内串行处理，任一失败整体回滚。
+- `PublishExecutionService.batchRetry`：对多条失败或等待重试项重新排队，逐条复核额度。
+- 接口：`POST /publish-items/batch-reconcile`、`POST /publish-items/batch-retry`；发布记录页新增批量对账与批量重试入口。
+
+### 通知汇总
+
+- `MonitoringQuery.notifications`：合并发布侧需人工介入项（待确认、待人工处理、异常）与账号授权到期提醒，`authWarningDays` 控制到期预警窗口。
+- 接口：`GET /monitoring/notifications?projectId=`；工作台新增「需人工介入」面板。
+
+### 验证
+
+- `mvn -f backend/pom.xml test`：共 154 项（单元 80 项执行；74 项集成需 `GEO_TEST_DB_*`，未配置时跳过）。
+- 前端 `npm run typecheck`（vue-tsc）通过，发布记录页接入批量对账/重试，工作台接入通知面板。
+- 遗留：终端执行与 P3 增强仍未开发。
+
+## 2026-12-04 · P2 修复：原生定时链路、去重轮转与通知口径
+
+### 平台原生定时
+
+- 提交令牌：原生链路改为按账号解密访问令牌后提交，与 `ChannelPublishGateway` 一致；缺失时由适配器拒绝，不再无条件传空。
+- 内容校验：提交前调用 `validateContent`，不合规直接记拒绝，不再等平台拒。
+- 结果查询：`ResultQuery` 独立为四态（`DELIVERED`、`PENDING`、`REJECTED`、`UNKNOWN`）并携带平台发布时间；`PENDING` 只延后重查，不改写发布项状态。
+- 查询口径：只查计划时点已到的项，同一项按 `last_query_at` 退避（默认 180 秒）；单条查询异常不再中断同批，失败记录次数与原因；超过计划时点 24 小时仍无结果转待确认。
+- 平台标识：`queryResult` 改传 `platform_plan_id`（缺失时回落发布项 ID），成功后回写平台作品 ID；`platformPlanId` 不再是只写不读的字段。
+- 错窗回退：认领不再要求 `scheduled_at > now`，计划时点已过的项按立即提交处理，避免 Worker 停机或重试退避跨过窗口后永久滞留。
+- 停止计划：恢复任务扫描"计划已停止但仍已提交"的原生项，按适配器取消能力撤销；撤销失败或渠道不支持时在发布项留痕。
+- 事务纪律：认领、结果归并各自成 `TransactionTemplate` 事务，归并前锁计划行；`claimNativeDue` 的 `FOR UPDATE ... SKIP LOCKED` 在实际事务中生效。
+- 参数：`GEO_PUBLISH_NATIVE_QUERY_INTERVAL_SECONDS`（默认 180）、`GEO_PUBLISH_NATIVE_QUERY_TIMEOUT_HOURS`（默认 24）；租约 TTL 改用 `GEO_PUBLISH_LEASE_TTL_SECONDS`。
+- 数据（V17）：`publish_item` 增 `last_query_at`；按状态扫描复用既有 `idx_item_due`，不重复建同构索引。
+
+### 视频去重与批量操作
+
+- 复用策略：`REUSE_ALLOWED` 恢复按发布位轮转（此前游标未推进，全部位都压在第一条稿件）；`NO_REUSE_IN_PLAN` 与 `REUSE_WITHIN_ACCOUNT` 语义不变。
+- 批量接口：`batch-reconcile` 与 `batch-retry` 限制单次 100 条并按键去重，重复 ID 不再导致整批回滚；前端批量重试加防重提交。
+- 批量对账：补"发布时间"字段并透传，避免 `SUCCEEDED` 项 `published_at` 为空。
+
+### 通知与监控
+
+- 账号授权提醒：已撤销（`REVOKED`）与已失效（`EXPIRED`/`PENDING` 等）一律返回，生效中的授权只在到期日落入预警窗口时返回。
+- 计数口径：三类需介入项改为一次聚合取计数，减少按桶重复扫描。
+- 跳转口径：通知面板为项目全量口径，跳转不再附带工作台日期，避免"卡片显示 N 条、列表 0 条"。
+- 刷新时机：切换项目才刷新通知，改日期只刷新工作台汇总。
+
+### 文档
+
+- README 修正未闭合反引号、重复的通知与监控条目、测试口径（154 项，跳过 74/16 两种场景分别说明），补两个原生查询配置项。
+
+### 验证
+
+- 临时 MySQL 8.0.35（独立 data 目录与 3308 端口，用完即删）：`mvn -o test` 报告 `Tests run: 154, Failures: 0, Errors: 0, Skipped: 16`，含新增的原生定时 3 项与批量/通知 3 项。
+- 无数据库环境：`Tests run: 154, Skipped: 74`，执行的 80 项全过。
+- 前端 `npm run typecheck` 通过。
+
+## 2026-12-07 · P2 终端执行（配对、认领与回传）
+
+### 数据（V18）
+
+- 新增 `executor_pair_code`：配对码摘要、账号范围（JSON）、时效与消费时间；明文只在签发响应里返回一次。
+- 新增 `executor_device`：设备名称、平台、最近上报版本、状态、凭据摘要（SHA-256）、心跳与撤销时间。
+- 新增 `executor_account_grant`：设备与账号唯一授权，撤销后保留记录用于追溯。
+- `publish_item` 增 `executor_device_id`：记录认领设备，服务端认领为空。
+
+### 配对与设备身份
+
+- `POST /api/v1/executors/pair-codes`（项目计划维护权限）签发 `XXXX-XXXX` 配对码，默认 15 分钟有效、一次使用，摘要入库，账号范围必须是本项目账号。
+- `POST /api/v1/executors/pair` 用配对码换设备凭据（32 字节随机数，只返回一次），同一事务内消费配对码并写入设备与授权范围；第二次使用返回 409 `EXECUTOR_PAIR_CODE_INVALID`。
+- 设备只认 `X-Executor-Token`，与操作者会话完全分离；凭据无效或设备已撤销统一 401 `EXECUTOR_UNAUTHENTICATED`。
+- `POST /api/v1/executors/heartbeat` 上报版本与在线状态，返回 `minVersion` 与 `upgradeRequired`；心跳超过 `geo.executor.offline-seconds` 判为离线。
+- `GET /api/v1/executors?projectId=` 列出设备、在线状态与授权范围；`PUT /api/v1/executors/{id}/grants` 调整范围立即生效；`POST /api/v1/executors/{id}/revoke` 撤销设备并作废全部授权。
+
+### 计划与认领
+
+- 预览确认放开 `TERMINAL`：确认后计划停在 `READY`（其余模式仍为 `SCHEDULED`），页面显示“等待终端启动”。
+- `POST /api/v1/publish-plans/{id}/start` 携带 `deviceId`：校验终端模式、待启动状态、设备在线、版本可用以及授权范围覆盖计划内全部账号，`READY→ACTIVE` 并记录审计；重复启动直接返回当前状态，不新增发布项。
+- 暂停接受 `READY`；终端计划从暂停恢复回到 `READY`，需要在线终端再次启动。
+- `ExecutorRepository.claimTerminal` 按设备授权范围过滤，使用 `FOR UPDATE OF i SKIP LOCKED` 原子认领，写租约代数、到期时间、尝试与 `executor_device_id`，返回尝试 ID；两台终端并发认领同一项只有一个能拿到。
+- `POST /api/v1/publish-attempts/{attemptId}/begin` 复用 `beginDispatch` 写发送许可与 `geo-{item}-{epoch}` 业务键；计划暂停、停止或租约失效时拒绝发放。
+
+### 回传与恢复
+
+- `POST /api/v1/publish-attempts/{attemptId}/report` 支持 `DELIVERED`／`REJECTED`／`UNKNOWN`／`BLOCKED`；事件标识缺省为“业务键 + 尝试 ID”，重复回传返回 `duplicate=true`，状态只落一次。
+- 新增 `BLOCKED`：设备上报平台要求身份验证等原因时置阻塞、保留额度占用并清租约；持有人处理后可用 `POST /publish-items/{id}/retry` 重新排队（重试与跳过都接受 `BLOCKED`）。
+- 设备发出后失联：租约到期由恢复扫描把 `DISPATCHING` 转 `UNKNOWN`，该项不再被重新认领；旧租约回传返回 409，不回写状态。
+- 停止计划时一并取消 `BLOCKED` 项，避免残留无法继续的阻塞项。
+
+### 管理端
+
+- 新增“执行终端”页：设备列表（在线／离线／已撤销、版本、心跳、最近错误）、签发配对码（可复制）、授权范围编辑、撤销设备。
+- 发布计划页启用终端模式；`READY` 计划显示“等待终端启动”与“启动”入口，启动弹窗只列出本项目设备并标注在线状态与版本。
+
+### 验证
+
+- `mvn -o test`（本机 MySQL 8.0.35，`127.0.0.1:3307`）：`Tests run: 164, Failures: 0, Errors: 0, Skipped: 16`（跳过项依赖 S3 与视频工具）；Flyway V17→V18 迁移无警告。
+- 无数据库环境：`Tests run: 164, Skipped: 80`，执行的 84 项全过。
+- 新增单元 4 项：配对码字母表与归一化、凭据摘要稳定性、版本比较（含缺段、后缀与空值）。
+- 新增集成 6 项：配对→启动→认领→发送许可→回传且重复回传去重、双设备不重复认领同一项、撤销与离线拒绝、低版本拒绝、断线转待确认后人工对账、阻塞回传与显式重试后重新认领。
+- 前端 `npm run typecheck` 与 `npm run build` 通过。
+- 遗留：真实终端客户端、设备侧安全存储与凭据轮换尚未接入；真实平台提交仍由渠道适配骨架承载。

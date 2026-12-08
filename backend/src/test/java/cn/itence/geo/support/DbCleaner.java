@@ -12,6 +12,9 @@ public final class DbCleaner {
     }
 
     public static void cleanBusinessData(JdbcTemplate jdbc) {
+        jdbc.update("DELETE FROM executor_account_grant");
+        jdbc.update("DELETE FROM executor_device");
+        jdbc.update("DELETE FROM executor_pair_code");
         jdbc.update("DELETE FROM channel_authorization");
         jdbc.update("DELETE FROM channel_event");
         jdbc.update("DELETE FROM publish_evidence");

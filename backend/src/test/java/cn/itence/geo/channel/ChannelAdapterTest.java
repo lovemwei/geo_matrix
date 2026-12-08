@@ -79,6 +79,6 @@ class ChannelAdapterTest {
     private ChannelAdapter.SubmitResult submit(String itemId, String accountIdentifier, String title,
                                                String accessToken) {
         return stub.submit(new ChannelAdapter.SubmitRequest(itemId, accountIdentifier, "DOUYIN", "IMAGE_POST",
-                title, "描述", "biz", accessToken));
+                title, "描述", "biz", accessToken, null));
     }
 }

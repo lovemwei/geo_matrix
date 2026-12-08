@@ -7,6 +7,7 @@ import { Box, Coin, Connection, Refresh } from '@element-plus/icons-vue'
 import { checkServices, type Services, type ServiceState } from '../api/health'
 import { ApiError } from '../api/http'
 import { loadWorkbench, publishStatusLabels, recordBuckets, type RecordBucket, type WorkbenchSummary } from '../api/publishing'
+import { loadNotifications, type Notifications } from '../api/monitoring'
 import { currentProject, session } from '../stores/session'
 
 const services = [
@@ -24,10 +25,16 @@ const summary = ref<WorkbenchSummary>()
 const date = ref('')
 const loadingSummary = ref(false)
 const summaryError = ref('')
+const notifications = ref<Notifications>()
+const notificationsError = ref('')
 let summaryRequest: AbortController | undefined
+let notificationsRequest: AbortController | undefined
 
-function recordsLink(bucket?: RecordBucket) {
-  return { path: '/publish-records', query: { contentType: 'ALL', date: summary.value?.date, bucket } }
+// 工作台卡片按当天口径统计，跳转带日期；通知面板是全量口径，跳转不能带日期，否则计数与列表对不上
+function recordsLink(bucket?: RecordBucket, withDate = true) {
+  const query: Record<string, string | undefined> = { contentType: 'ALL', bucket }
+  if (withDate) query.date = summary.value?.date
+  return { path: '/publish-records', query }
 }
 
 async function refreshSummary() {
@@ -55,6 +62,32 @@ async function refreshSummary() {
   }
 }
 
+function alertLabel(level: string) {
+  if (level === 'revoked') return { suffix: '已撤销', tag: '已撤销' }
+  if (level === 'expired') return { suffix: '已失效', tag: '已失效' }
+  return { suffix: '即将到期', tag: '即将到期' }
+}
+
+async function refreshNotifications() {
+  notificationsRequest?.abort()
+  const projectId = currentProject.value?.id
+  notifications.value = undefined
+  notificationsError.value = ''
+  if (!projectId) {
+    return
+  }
+  const controller = new AbortController()
+  notificationsRequest = controller
+  try {
+    const result = await loadNotifications(projectId, 7)
+    if (!controller.signal.aborted) notifications.value = result
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      notificationsError.value = error instanceof ApiError ? error.message : '通知加载失败'
+    }
+  }
+}
+
 async function refresh() {
   if (checking.value) return
   checking.value = true
@@ -67,8 +100,15 @@ async function refresh() {
 }
 
 onMounted(refresh)
-watch([() => currentProject.value?.id, date], refreshSummary, { immediate: true })
-onUnmounted(() => summaryRequest?.abort())
+watch(() => currentProject.value?.id, () => {
+  refreshSummary()
+  refreshNotifications()
+}, { immediate: true })
+watch(date, refreshSummary)
+onUnmounted(() => {
+  summaryRequest?.abort()
+  notificationsRequest?.abort()
+})
 </script>
 
 <template>
@@ -118,6 +158,39 @@ onUnmounted(() => summaryRequest?.abort())
       </div>
     </div>
   </section>
+  <section v-if="currentProject" class="service-panel" aria-labelledby="notifications-heading">
+    <div class="panel-heading">
+      <h2 id="notifications-heading">需人工介入</h2>
+    </div>
+    <el-alert v-if="notificationsError" :title="notificationsError" type="error" :closable="false" show-icon />
+    <div v-else-if="notifications" class="notifications-grid">
+      <div>
+        <h3>发布项</h3>
+        <ul v-if="notifications.publish.some((bucket) => bucket.count > 0)">
+          <li v-for="bucket in notifications.publish" :key="bucket.bucket">
+            {{ recordBuckets[bucket.bucket as RecordBucket] ?? bucket.bucket }}：{{ bucket.count }}
+            <router-link class="workbench-detail-link" :to="recordsLink(bucket.bucket as RecordBucket, false)">查看</router-link>
+          </li>
+        </ul>
+        <p v-else class="cell-sub">无需人工介入的发布项</p>
+      </div>
+      <div>
+        <h3>账号授权</h3>
+        <ul v-if="notifications.accounts.length">
+          <li v-for="alert in notifications.accounts" :key="alert.accountId">
+            {{ alert.displayName }} · 授权{{ alertLabel(alert.level).suffix }}
+            <el-tag :type="alert.level === 'expiring' ? 'warning' : 'danger'" size="small">
+              {{ alertLabel(alert.level).tag }}
+            </el-tag>
+          </li>
+        </ul>
+        <p v-else class="cell-sub">账号授权状态正常</p>
+        <router-link class="workbench-detail-link" to="/channel-accounts">查看矩阵账号</router-link>
+      </div>
+    </div>
+    <p v-else class="cell-sub">正在加载通知</p>
+  </section>
+
   <section class="service-panel" aria-labelledby="services-heading">
     <div class="panel-heading">
       <h2 id="services-heading">基础服务</h2>
@@ -154,4 +227,8 @@ onUnmounted(() => summaryRequest?.abort())
 .workbench-details > div { flex: 1 1 240px; }
 .workbench-details ul { display: grid; gap: 4px; padding-left: 18px; }
 .workbench-detail-link { display: inline-block; margin-right: 16px; color: var(--el-color-primary); }
+.notifications-grid { display: flex; flex-wrap: wrap; gap: 24px; }
+.notifications-grid > div { flex: 1 1 240px; }
+.notifications-grid h3 { margin: 0 0 6px; font-size: 15px; }
+.notifications-grid ul { display: grid; gap: 4px; padding-left: 18px; }
 </style>

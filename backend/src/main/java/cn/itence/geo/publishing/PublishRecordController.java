@@ -70,6 +70,19 @@ public class PublishRecordController {
                                    @Size(max = 1024) String receiptUrl, Instant publishedAt) {
     }
 
+    public record BatchReconcileItem(@NotBlank String itemId,
+                                     @NotBlank @Pattern(regexp = "^(SUCCEEDED|FAILED)$") String conclusion,
+                                     @Size(max = 500) String reason,
+                                     @Size(max = 128) String externalId,
+                                     @Size(max = 1024) String receiptUrl, Instant publishedAt) {
+    }
+
+    public record BatchReconcileRequest(@NotEmpty @Size(max = 100) List<@Valid BatchReconcileItem> items) {
+    }
+
+    public record BatchRetryRequest(@NotEmpty @Size(max = 100) List<@NotBlank String> itemIds) {
+    }
+
     public record ExportRequest(@NotBlank String projectId, @NotNull LocalDate from, @NotNull LocalDate to) {
     }
 
@@ -143,6 +156,24 @@ public class PublishRecordController {
             @Valid @RequestBody ReconcileRequest body, HttpServletRequest request) {
         return service.reconcile(operators.require(request), id, body.conclusion(), body.reason(), body.externalId(),
                 body.receiptUrl(), body.publishedAt());
+    }
+
+    /** 批量对账：对多条待确认项逐条核对。 */
+    @PostMapping("/publish-items/batch-reconcile")
+    public List<PublishExecutionService.RecordView> batchReconcile(@Valid @RequestBody BatchReconcileRequest body,
+            HttpServletRequest request) {
+        List<PublishExecutionService.BatchReconcileItem> items = body.items().stream()
+                .map(item -> new PublishExecutionService.BatchReconcileItem(item.itemId(), item.conclusion(),
+                        item.reason(), item.externalId(), item.receiptUrl(), item.publishedAt()))
+                .toList();
+        return service.batchReconcile(operators.require(request), items);
+    }
+
+    /** 批量重试：对多条失败或等待重试项重新排队。 */
+    @PostMapping("/publish-items/batch-retry")
+    public List<PublishExecutionService.RecordView> batchRetry(@Valid @RequestBody BatchRetryRequest body,
+            HttpServletRequest request) {
+        return service.batchRetry(operators.require(request), body.itemIds());
     }
 
     @PostMapping("/publish-items/{id}/evidence")

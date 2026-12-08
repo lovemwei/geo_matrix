@@ -1,5 +1,7 @@
 package cn.itence.geo.monitoring;
 
+import java.util.List;
+
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -31,6 +33,20 @@ public class MonitoringController {
     @GetMapping
     public MonitoringQuery.Monitoring metrics(@RequestParam String projectId, HttpServletRequest request) {
         return monitoring.query(operators.require(request), projectId);
+    }
+
+    /** 通知汇总：发布侧需人工介入项与账号授权到期提醒。 */
+    @GetMapping("/notifications")
+    public MonitoringQuery.Notifications notifications(@RequestParam String projectId,
+            @RequestParam(defaultValue = "7") int authWarningDays, HttpServletRequest request) {
+        return monitoring.notifications(operators.require(request), projectId, authWarningDays);
+    }
+
+    /** 需人工介入的待确认、待人工处理与异常项。 */
+    @GetMapping("/needs-attention")
+    public List<MonitoringQuery.NeedsAttention> needsAttention(@RequestParam String projectId,
+            @RequestParam(defaultValue = "20") int limit, HttpServletRequest request) {
+        return monitoring.needsAttention(operators.require(request), projectId, limit);
     }
 
     /** 执行一轮恢复：租约释放、超时转待确认、等待重试重排队、渠道事件重放。 */

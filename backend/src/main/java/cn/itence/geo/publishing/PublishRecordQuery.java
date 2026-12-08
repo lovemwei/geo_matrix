@@ -127,7 +127,13 @@ public class PublishRecordQuery {
     }
 
     private static String source(ItemDetail row) {
-        return "MANUAL".equals(row.mode()) ? "人工交付" : "模拟执行";
+        return switch (row.mode()) {
+            case "MANUAL" -> "人工交付";
+            case "PLATFORM_NATIVE" -> "平台原生定时";
+            case "TERMINAL" -> "终端执行";
+            case "SERVER_ON_DUE" -> "服务端到点（本地模拟）";
+            default -> "未知执行方式";
+        };
     }
 
     private static void appendCsvRow(StringBuilder csv, Object... values) {

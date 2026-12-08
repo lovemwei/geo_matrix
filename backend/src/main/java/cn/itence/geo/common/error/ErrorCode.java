@@ -70,6 +70,18 @@ public enum ErrorCode {
     /** 授权会话状态或时效不满足。 */
     CHANNEL_AUTHORIZATION_INVALID(HttpStatus.CONFLICT, "授权会话无效或已过期"),
 
+    /** 设备凭据缺失、无效或设备已撤销。 */
+    EXECUTOR_UNAUTHENTICATED(HttpStatus.UNAUTHORIZED, "执行终端未通过身份校验"),
+
+    /** 配对码无效、已被使用或已过期。 */
+    EXECUTOR_PAIR_CODE_INVALID(HttpStatus.CONFLICT, "配对码无效、已使用或已过期"),
+
+    /** 终端版本低于当前要求的最低版本。 */
+    EXECUTOR_VERSION_UNSUPPORTED(HttpStatus.CONFLICT, "终端版本过低，请升级后重试"),
+
+    /** 设备不在线、已撤销或授权范围不覆盖目标账号。 */
+    EXECUTOR_DEVICE_NOT_READY(HttpStatus.CONFLICT, "执行终端不在线或未获授权该账号"),
+
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "服务内部错误");
 
     private final HttpStatus status;

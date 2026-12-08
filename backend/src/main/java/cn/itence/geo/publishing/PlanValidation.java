@@ -36,6 +36,8 @@ final class PlanValidation {
     static final int MAX_DAILY_TIMES = 24;
     static final int MIN_INTERVAL_MINUTES = 15;
     static final int MAX_INTERVAL_MINUTES = 1440;
+    /** 每账号最小发布间隔的取值范围：下限 1 分钟，避免小数或 0 被当成"已设置"。 */
+    static final int MAX_MIN_PUBLISH_INTERVAL_MINUTES = 1440;
     static final int MAX_SPAN_DAYS = 366;
 
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm");
@@ -85,21 +87,22 @@ final class PlanValidation {
     /** 排期规则归一：补齐默认值、统一格式、排序去重，返回可入库的快照。 */
     static PlanSchedule normalizeSchedule(PlanSchedule input) {
         if (input == null) {
-            return new PlanSchedule("IMMEDIATE", null, null, null, null, null, null, null);
+            return new PlanSchedule("IMMEDIATE", null, null, null, null, null, null, null, null);
         }
         String kind = requireChoice(input.kind(), Set.of("IMMEDIATE", "SINGLE", "RECURRING"), "排期方式", "IMMEDIATE");
+        Integer minInterval = requireMinPublishInterval(input.minIntervalMinutes());
         switch (kind) {
             case "IMMEDIATE":
-                return new PlanSchedule("IMMEDIATE", null, null, null, null, null, null, null);
+                return new PlanSchedule("IMMEDIATE", null, null, null, null, null, null, null, minInterval);
             case "SINGLE":
                 return new PlanSchedule("SINGLE", parseLocalDateTime(input.scheduledAt()).toString(),
-                        null, null, null, null, null, null);
+                        null, null, null, null, null, null, minInterval);
             default:
-                return normalizeRecurring(input);
+                return normalizeRecurring(input, minInterval);
         }
     }
 
-    private static PlanSchedule normalizeRecurring(PlanSchedule input) {
+    private static PlanSchedule normalizeRecurring(PlanSchedule input, Integer minInterval) {
         LocalDate start = parseDate("周期开始日期", input.startDate());
         LocalDate end = parseDate("周期结束日期", input.endDate());
         if (end.isBefore(start)) {
@@ -116,7 +119,7 @@ final class PlanValidation {
         if (hasDailyTimes) {
             List<String> times = normalizeDailyTimes(input.dailyTimes());
             return new PlanSchedule("RECURRING", null, start.toString(), end.toString(),
-                    times, null, null, null);
+                    times, null, null, null, minInterval);
         }
         int interval = input.intervalMinutes();
         if (interval < MIN_INTERVAL_MINUTES || interval > MAX_INTERVAL_MINUTES) {
@@ -132,7 +135,18 @@ final class PlanValidation {
             throw invalid("起止窗口 " + windowMinutes + " 分钟小于间隔 " + interval + " 分钟，展开后没有可用时点");
         }
         return new PlanSchedule("RECURRING", null, start.toString(), end.toString(), null,
-                interval, windowStart.format(CLOCK), windowEnd.format(CLOCK));
+                interval, windowStart.format(CLOCK), windowEnd.format(CLOCK), minInterval);
+    }
+
+    /** 每账号最小发布间隔：留空表示不限制；填写时须为 1～1440 的整数分钟。 */
+    static Integer requireMinPublishInterval(Integer minutes) {
+        if (minutes == null) {
+            return null;
+        }
+        if (minutes < 1 || minutes > MAX_MIN_PUBLISH_INTERVAL_MINUTES) {
+            throw invalid("每账号最小发布间隔需在 1 到 " + MAX_MIN_PUBLISH_INTERVAL_MINUTES + " 分钟之间，留空表示不限制");
+        }
+        return minutes;
     }
 
     /** 每日时点：格式允许 9:00 与 09:00，排序去重后回写 HH:mm；重复时点视为输入错误。 */

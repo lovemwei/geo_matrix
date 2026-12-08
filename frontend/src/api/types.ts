@@ -59,6 +59,8 @@ export interface PlanSchedule {
   intervalMinutes?: number | null
   intervalStartTime?: string | null
   intervalEndTime?: string | null
+  /** 每账号最小发布间隔（分钟）；留空不限制。与 intervalMinutes（时点生成间隔）不是一回事。 */
+  minIntervalMinutes?: number | null
 }
 
 export type MediaReuse = 'NO_REUSE_IN_PLAN' | 'REUSE_WITHIN_ACCOUNT' | 'REUSE_ALLOWED'

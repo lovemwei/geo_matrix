@@ -33,7 +33,7 @@ public class PreviewRepository {
                           String contentType, Instant scheduledAt, java.time.LocalDateTime scheduledLocal,
                           String timezone, String status, int leaseEpoch, String leaseOwner,
                           Instant leaseExpiresAt, String externalBusinessKey, Instant dispatchedAt,
-                          Instant publishedAt, Instant retryAfter) {
+                          Instant publishedAt, Instant retryAfter, String platformPlanId) {
     }
 
     public void insertPreview(PreviewRow row) {
@@ -75,18 +75,18 @@ public class PreviewRepository {
     public void insertItem(ItemRow row) {
         jdbc.update("INSERT INTO publish_item (id, tenant_id, project_id, plan_id, preview_id, draft_id, "
                         + "draft_revision_id, draft_version, channel_account_id, content_type, scheduled_at, "
-                        + "scheduled_local, timezone, status, attempts, created_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+                        + "scheduled_local, timezone, status, attempts, created_at, platform_plan_id) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
                 row.id(), row.tenantId(), row.projectId(), row.planId(), row.previewId(), row.draftId(),
                 row.draftRevisionId(), row.draftVersion(), row.channelAccountId(), row.contentType(),
                 Timestamp.from(row.scheduledAt()), Timestamp.valueOf(row.scheduledLocal()), row.timezone(),
-                row.status(), Timestamp.from(Instant.now()));
+                row.status(), Timestamp.from(Instant.now()), row.platformPlanId());
     }
 
     private static final String ITEM_COLUMNS = "id, tenant_id, project_id, plan_id, preview_id, draft_id, "
             + "draft_revision_id, draft_version, channel_account_id, content_type, scheduled_at, scheduled_local, "
             + "timezone, status, lease_epoch, lease_owner, lease_expires_at, external_business_key, "
-            + "dispatched_at, published_at, retry_after";
+            + "dispatched_at, published_at, retry_after, platform_plan_id";
 
     private static final String RECORD_STATUS = "CASE WHEN i.status = 'PENDING' AND p.mode = 'MANUAL' "
             + "AND i.scheduled_at <= UTC_TIMESTAMP(6) "
@@ -112,11 +112,11 @@ public class PreviewRepository {
             + "JOIN content_revision r ON r.id = i.draft_revision_id AND r.draft_id = i.draft_id "
             + "AND r.tenant_id = i.tenant_id AND r.project_id = i.project_id";
 
-    enum RecordBucket {
+    public enum RecordBucket {
         CONFIRMED, SIMULATED, PENDING, MANUAL, EXCEPTION, UNKNOWN, OTHER
     }
 
-    record RecordFilter(String tenantId, String projectId, Instant from, Instant until,
+    public record RecordFilter(String tenantId, String projectId, Instant from, Instant until,
                         String status, String contentType, RecordBucket bucket) {
     }
 
@@ -141,7 +141,7 @@ public class PreviewRepository {
                              String channel, String contentType, Instant scheduledAt, String scheduledLocal,
                              String status, int attempts, String lastError, Instant finishedAt,
                              Instant publishedAt, String receiptUrl, String externalId, String purpose,
-                             int searchEvidenceCount) {
+                             int searchEvidenceCount, String platformPlanId) {
     }
 
     public record EvidenceRow(String id, String tenantId, String projectId, String itemId, String kind,
@@ -159,7 +159,8 @@ public class PreviewRepository {
                 rs.getString(18),
                 rs.getTimestamp(19) == null ? null : rs.getTimestamp(19).toInstant(),
                 rs.getTimestamp(20) == null ? null : rs.getTimestamp(20).toInstant(),
-                rs.getTimestamp(21) == null ? null : rs.getTimestamp(21).toInstant());
+                rs.getTimestamp(21) == null ? null : rs.getTimestamp(21).toInstant(),
+                rs.getString(22));
     }
 
     public List<ItemRow> listItems(String planId) {
@@ -357,6 +358,24 @@ public class PreviewRepository {
                 Timestamp.from(now), Timestamp.from(now), Timestamp.from(now), tenantId, tenantId);
     }
 
+    /**
+     * 阻塞回执：设备离线、授权失效或平台要求身份验证时停发该项，保留额度占用，
+     * 由持有人处理后再显式重试。事件去重，同一事件的重复上报不重复落状态。
+     */
+    public boolean markBlocked(ClaimedItem item, String eventId, String reason, Instant now) {
+        if (findAttemptByEvent(item.id(), eventId).isPresent()) {
+            return false;
+        }
+        int updated = jdbc.update("UPDATE publish_item SET status = 'BLOCKED', last_error = ?, lease_owner = NULL, "
+                        + "lease_expires_at = NULL, retry_after = NULL, updated_at = ? "
+                        + "WHERE id = ? AND lease_epoch = ? AND status IN ('LEASED', 'DISPATCHING', 'SUBMITTED')",
+                crop(reason), Timestamp.from(now), item.id(), item.leaseEpoch());
+        if (updated == 1) {
+            updateAttemptOutcome(item.id(), item.leaseEpoch(), "BLOCKED", null, null, null, reason, eventId, now, now);
+        }
+        return updated == 1;
+    }
+
     /** 人工对账：把待确认项核为已发布或已失败，事件去重。 */
     public String reconcile(String itemId, String eventId, String conclusion, String externalId,
                             String receiptUrl, String note, Instant publishedAt, Instant now) {
@@ -377,6 +396,134 @@ public class PreviewRepository {
                 conclusion, succeeded && publishedAt != null ? Timestamp.from(publishedAt) : null, Timestamp.from(now),
                 succeeded ? null : crop(note), Timestamp.from(now), itemId);
         return conclusion;
+    }
+
+    /**
+     * 原生定时：认领窗口内待提交的发布项。窗口上界是提前提交窗口；
+     * 计划时点已过的项同样会认领，由调用方按"立即提交"处理，避免错过窗口后永久滞留。
+     */
+    public List<ClaimedItem> claimNativeDue(String tenantId, Instant now, Duration window, Duration ttl,
+                                            String owner) {
+        List<ClaimedItem> rows = jdbc.query("SELECT i.id, i.tenant_id, i.project_id, i.plan_id, i.draft_id, "
+                        + "i.draft_revision_id, i.draft_version, i.channel_account_id, i.content_type, i.scheduled_at, "
+                        + "i.attempts, i.lease_epoch FROM publish_item i JOIN publish_plan p ON p.id = i.plan_id "
+                        + "WHERE i.status = 'PENDING' AND p.mode = 'PLATFORM_NATIVE' "
+                        + "AND i.scheduled_at <= ? "
+                        + "AND p.status IN ('SCHEDULED', 'ACTIVE') "
+                        + "AND (? IS NULL OR i.tenant_id = ?) "
+                        + "ORDER BY i.scheduled_at, i.id LIMIT 100 FOR UPDATE OF i SKIP LOCKED",
+                (rs, rowNum) -> new ClaimedItem(rs.getString(1), rs.getString(2), rs.getString(3),
+                        rs.getString(4), rs.getString(5), rs.getString(6), rs.getInt(7), rs.getString(8),
+                        rs.getString(9), rs.getTimestamp(10).toInstant(), rs.getInt(11), rs.getInt(12)),
+                Timestamp.from(now.plus(window)), tenantId, tenantId);
+        List<ClaimedItem> claimed = new ArrayList<>();
+        for (ClaimedItem row : rows) {
+            int attemptNo = row.attempts() + 1;
+            int epoch = row.leaseEpoch() + 1;
+            int updated = jdbc.update("UPDATE publish_item SET status = 'LEASED', lease_owner = ?, lease_epoch = ?, "
+                            + "lease_expires_at = ?, attempts = ?, dispatched_at = NULL, external_business_key = NULL, "
+                            + "updated_at = ? "
+                            + "WHERE id = ? AND status = 'PENDING' AND lease_epoch = ?",
+                    owner, epoch, Timestamp.from(now.plus(ttl)), attemptNo,
+                    Timestamp.from(now), row.id(), row.leaseEpoch());
+            if (updated == 1) {
+                insertAttempt(new AttemptInput(UUID.randomUUID().toString(), row.id(), row.tenantId(),
+                        row.projectId(), attemptNo, "LEASED", null, null, null, null, null, null, epoch, now, null));
+                claimed.add(new ClaimedItem(row.id(), row.tenantId(), row.projectId(), row.planId(), row.draftId(),
+                        row.draftRevisionId(), row.draftVersion(), row.channelAccountId(), row.contentType(),
+                        row.scheduledAt(), attemptNo, epoch));
+            }
+        }
+        return claimed;
+    }
+
+    /** 原生定时已提交项：附带平台排期计划标识，作为查询平台结果的唯一标识。 */
+    public record NativeSubmitted(ClaimedItem item, String platformPlanId) {
+    }
+
+    /**
+     * 到点且查询已退避到期的原生定时已提交项。
+     * 只取计划时点已到的项：平台尚未到发布时点，查询不会给出新结果。
+     */
+    public List<NativeSubmitted> listSubmittedForQuery(String tenantId, Instant now, Duration interval, int limit) {
+        return jdbc.query("SELECT i.id, i.tenant_id, i.project_id, i.plan_id, i.draft_id, i.draft_revision_id, "
+                        + "i.draft_version, i.channel_account_id, i.content_type, i.scheduled_at, i.attempts, "
+                        + "i.lease_epoch, i.platform_plan_id FROM publish_item i JOIN publish_plan p ON p.id = i.plan_id "
+                        + "WHERE i.status = 'SUBMITTED' AND p.mode = 'PLATFORM_NATIVE' "
+                        + "AND i.scheduled_at <= ? "
+                        + "AND (i.last_query_at IS NULL OR i.last_query_at <= ?) "
+                        + "AND (? IS NULL OR i.tenant_id = ?) "
+                        + "ORDER BY i.last_query_at IS NULL DESC, i.last_query_at, i.scheduled_at LIMIT ?",
+                (rs, rowNum) -> new NativeSubmitted(new ClaimedItem(rs.getString(1), rs.getString(2),
+                        rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6), rs.getInt(7),
+                        rs.getString(8), rs.getString(9), rs.getTimestamp(10).toInstant(), rs.getInt(11),
+                        rs.getInt(12)), rs.getString(13)),
+                Timestamp.from(now), Timestamp.from(now.minus(interval)), tenantId, tenantId, limit);
+    }
+
+    /** 记录最近一次原生结果查询时间，用于查询退避。 */
+    public void markQueryAttempt(String itemId, Instant now) {
+        jdbc.update("UPDATE publish_item SET last_query_at = ?, updated_at = ? WHERE id = ? AND status = 'SUBMITTED'",
+                Timestamp.from(now), Timestamp.from(now), itemId);
+    }
+
+    /**
+     * 计划已停止但仍处于已提交（平台已排期）的原生定时项，用于触发平台侧撤销。
+     * 撤销失败或渠道不支持撤销的项会一直留在已提交，因此按 last_query_at 退避重试，
+     * 避免每轮恢复扫描都重写同一条 last_error，也避免头部积压项饿死后面的项。
+     */
+    public List<NativeSubmitted> listStoppedSubmittedNative(Instant now, Duration interval, int limit) {
+        return jdbc.query("SELECT i.id, i.tenant_id, i.project_id, i.plan_id, i.draft_id, i.draft_revision_id, "
+                        + "i.draft_version, i.channel_account_id, i.content_type, i.scheduled_at, i.attempts, "
+                        + "i.lease_epoch, i.platform_plan_id FROM publish_item i JOIN publish_plan p ON p.id = i.plan_id "
+                        + "WHERE i.status = 'SUBMITTED' AND p.mode = 'PLATFORM_NATIVE' AND p.status = 'STOPPED' "
+                        + "AND (i.last_query_at IS NULL OR i.last_query_at <= ?) "
+                        + "ORDER BY i.last_query_at IS NULL DESC, i.scheduled_at LIMIT ?",
+                (rs, rowNum) -> new NativeSubmitted(new ClaimedItem(rs.getString(1), rs.getString(2),
+                        rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6), rs.getInt(7),
+                        rs.getString(8), rs.getString(9), rs.getTimestamp(10).toInstant(), rs.getInt(11),
+                        rs.getInt(12)), rs.getString(13)),
+                Timestamp.from(now.minus(interval)), limit);
+    }
+
+    /** 保存平台排期计划标识并进入已提交；返回 0 表示该项已不在本次派发中，由调用方决定如何留痕。 */
+    public int setPlatformPlan(String itemId, String platformPlanId, int leaseEpoch, Instant now) {
+        return jdbc.update("UPDATE publish_item SET platform_plan_id = ?, status = 'SUBMITTED', dispatched_at = ?, "
+                        + "last_query_at = NULL, lease_owner = NULL, lease_expires_at = NULL, updated_at = ? "
+                        + "WHERE id = ? AND lease_epoch = ? AND status = 'DISPATCHING'",
+                platformPlanId, Timestamp.from(now), Timestamp.from(now), itemId, leaseEpoch);
+    }
+
+    /**
+     * 平台已接收排期、但本地已不是本次派发（租约过期转待确认等）时的兜底：
+     * 补写平台计划标识并转待确认，保证运营在发布记录里看得到平台排期标识，且不会被自动重发。
+     */
+    public boolean markPlatformOrphan(ClaimedItem item, String eventId, String platformPlanId, String reason,
+                                      Instant now) {
+        if (findAttemptByEvent(item.id(), eventId).isPresent()) {
+            return false;
+        }
+        int updated = jdbc.update("UPDATE publish_item SET platform_plan_id = ?, status = 'UNKNOWN', last_error = ?, "
+                        + "lease_owner = NULL, lease_expires_at = NULL, retry_after = NULL, updated_at = ? "
+                        + "WHERE id = ? AND lease_epoch = ? AND status IN ('DISPATCHING', 'UNKNOWN')",
+                platformPlanId, crop(reason), Timestamp.from(now), item.id(), item.leaseEpoch());
+        if (updated == 1) {
+            updateAttemptOutcome(item.id(), item.leaseEpoch(), "UNKNOWN", null, null, null, reason, eventId, now, now);
+        }
+        return updated == 1;
+    }
+
+    /** 续租正在提交的项：只延长租约到期时间，不改状态与租约代数，供终端长时间发布会话使用。 */
+    public boolean extendDispatch(String itemId, int leaseEpoch, Instant now, Duration ttl) {
+        return jdbc.update("UPDATE publish_item SET lease_expires_at = ?, updated_at = ? "
+                        + "WHERE id = ? AND status = 'DISPATCHING' AND lease_epoch = ?",
+                Timestamp.from(now.plus(ttl)), Timestamp.from(now), itemId, leaseEpoch) == 1;
+    }
+
+    /** 记录最近一次错误，不改变状态，用于平台撤销失败等场景留痕。 */
+    public void noteError(String itemId, String error, Instant now) {
+        jdbc.update("UPDATE publish_item SET last_error = ?, updated_at = ? WHERE id = ?",
+                crop(error), Timestamp.from(now), itemId);
     }
 
     boolean lockClaim(ClaimedItem item, Instant now) {
@@ -477,7 +624,7 @@ public class PreviewRepository {
             return jdbc.update(sql + " AND status = 'PENDING' AND scheduled_at > ?", Timestamp.from(now), Timestamp.from(now),
                     plan.id(), Timestamp.from(cutoff));
         }
-        int canceled = jdbc.update(sql + " AND status IN ('PENDING', 'LEASED', 'RETRY_WAIT')",
+        int canceled = jdbc.update(sql + " AND status IN ('PENDING', 'LEASED', 'RETRY_WAIT', 'BLOCKED')",
                 Timestamp.from(now), Timestamp.from(now), plan.id());
         jdbc.update("UPDATE publish_attempt a JOIN publish_item i ON i.id = a.item_id "
                         + "SET a.result = 'CANCELED', a.error = '计划已停止', a.finished_at = ? "
@@ -619,8 +766,8 @@ public class PreviewRepository {
                 + "ORDER BY pa.attempt_no DESC LIMIT 1), "
                 + "(SELECT pa.external_id FROM publish_attempt pa WHERE pa.item_id = i.id "
                 + "ORDER BY pa.attempt_no DESC LIMIT 1), p.purpose, "
-                + "(SELECT COUNT(*) FROM publish_evidence e WHERE e.item_id = i.id AND e.kind = 'SEARCH')"
-                + RECORD_FROM;
+                + "(SELECT COUNT(*) FROM publish_evidence e WHERE e.item_id = i.id AND e.kind = 'SEARCH'), "
+                + "i.platform_plan_id" + RECORD_FROM;
     }
 
     private org.springframework.jdbc.core.RowMapper<ItemDetail> detailMapper() {
@@ -631,10 +778,10 @@ public class PreviewRepository {
                 rs.getString(14), rs.getInt(15), rs.getString(16),
                 rs.getTimestamp(17) == null ? null : rs.getTimestamp(17).toInstant(),
                 rs.getTimestamp(18) == null ? null : rs.getTimestamp(18).toInstant(),
-                rs.getString(19), rs.getString(20), rs.getString(21), rs.getInt(22));
+                rs.getString(19), rs.getString(20), rs.getString(21), rs.getInt(22), rs.getString(23));
     }
 
-    List<ItemDetail> listDetails(RecordFilter filter, ItemRow before, int limit) {
+    public List<ItemDetail> listDetails(RecordFilter filter, ItemRow before, int limit) {
         StringBuilder sql = new StringBuilder(detailSql());
         List<Object> args = new ArrayList<>();
         appendRecordFilter(sql, args, filter);
@@ -648,7 +795,7 @@ public class PreviewRepository {
         return jdbc.query(sql.toString(), detailMapper(), args.toArray());
     }
 
-    Map<RecordBucket, Long> countDetails(RecordFilter filter) {
+    public Map<RecordBucket, Long> countDetails(RecordFilter filter) {
         StringBuilder sql = new StringBuilder("SELECT ").append(RECORD_BUCKET)
                 .append(" AS bucket, COUNT(*)").append(RECORD_FROM);
         List<Object> args = new ArrayList<>();

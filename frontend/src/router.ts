@@ -15,6 +15,7 @@ import TextResourcesView from './views/TextResourcesView.vue'
 import ChannelAccountsView from './views/ChannelAccountsView.vue'
 import ContentDraftsView from './views/ContentDraftsView.vue'
 import PublishRecordsView from './views/PublishRecordsView.vue'
+import ExecutorsView from './views/ExecutorsView.vue'
 import RoadmapView from './views/RoadmapView.vue'
 import { roadmapEntries } from './layout/menu'
 import { restoreSession, session } from './stores/session'
@@ -44,6 +45,7 @@ export const router = createRouter({
     { path: '/channel-accounts', component: ChannelAccountsView, meta: { title: '矩阵账号' } },
     { path: '/content-drafts', component: ContentDraftsView, meta: { title: '稿件与审核' } },
     { path: '/publish-records', component: PublishRecordsView, meta: { title: '发布记录' } },
+    { path: '/executors', component: ExecutorsView, meta: { title: '执行终端' } },
     { path: '/projects', component: ProjectsView, meta: { title: '客户项目' } },
     { path: '/members', component: MembersView, meta: { title: '成员管理', adminOnly: true } },
     ...roadmapRoutes,
