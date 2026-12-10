@@ -19,6 +19,7 @@ import cn.itence.geo.common.auth.OperatorResolver;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 
@@ -49,6 +50,10 @@ public class MediaController {
     }
 
     public record CreateGroupRequest(@NotBlank String projectId, @NotBlank @Size(max = 64) String name) {
+    }
+
+    public record BatchRegenerateRequest(@NotBlank String projectId,
+                                         @NotEmpty @Size(max = 100) List<@NotBlank String> assetIds) {
     }
 
     @PostMapping("/media-assets/uploads")
@@ -103,13 +108,27 @@ public class MediaController {
                 .body(thumbnail.bytes());
     }
 
+    /**
+     * 素材列表：游标分页。beforeId 传上一页最后一条的 id，limit 为 1～200（默认 200）。
+     * 返回列表满页时继续翻页，不返回总数以避免大表计数。
+     */
     @GetMapping("/media-assets")
     public List<MediaService.AssetResponse> list(@RequestParam String projectId,
                                                  @RequestParam(required = false) String status,
                                                  @RequestParam(required = false) String groupId,
                                                  @RequestParam(required = false) String source,
+                                                 @RequestParam(required = false) String name,
+                                                 @RequestParam(required = false) String beforeId,
+                                                 @RequestParam(defaultValue = "200") int limit,
                                                  HttpServletRequest request) {
-        return service.list(operators.require(request), projectId, status, groupId, source);
+        return service.list(operators.require(request), projectId, status, groupId, source, name, beforeId, limit);
+    }
+
+    /** 批量重算派生：逐条隔离失败，返回成功、跳过与失败明细。 */
+    @PostMapping("/media-assets/variants/regenerate")
+    public MediaService.BatchRegenerateResult regenerateBatch(@Valid @RequestBody BatchRegenerateRequest request,
+                                                              HttpServletRequest httpRequest) {
+        return service.regenerateBatch(operators.require(httpRequest), request.projectId(), request.assetIds());
     }
 
     @PatchMapping("/media-assets/{id}")

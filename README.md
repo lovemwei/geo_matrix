@@ -1,6 +1,6 @@
 # GEO 智推矩阵
 
-当前推进 S3 执行保障与 S4 工作台及交付。管理端已有客户与账号管理、素材和文本资源、知识库与提示词、AI 创作及算粒、稿件审核、资源组稿和周期排期。发布计划支持暂停、恢复和停止，人工交付可下载素材包并登记回执。工作台支持按租户日期查看发布概况，发布记录支持导出客户交付 CSV。API 与 Worker 使用同一个 Spring Boot JAR，按 profile 分进程启动。开发和测试使用本机 MySQL 8.0.35 和 S3 兼容存储，全程不使用 Docker。 [开发设计文档](./doc/GEO智推矩阵开发设计文档.md) · [计划完成记录](./doc/GEO智推矩阵计划完成记录.md) · [变更记录](./doc/GEO智推矩阵变更记录.md)
+当前推进 S3 执行保障与 S4 工作台及交付。管理端已有客户与账号管理、素材和文本资源、知识库与提示词、AI 创作及算粒、稿件审核、资源组稿和周期排期。发布计划支持暂停、恢复和停止，人工交付可下载素材包并登记回执。工作台支持按租户日期查看发布概况，发布记录支持导出客户交付 CSV。API 与 Worker 使用同一个 Spring Boot JAR，按 profile 分进程启动。素材库支持游标分页与批量重算派生，素材派生由 Worker 异步处理；模板制图可按版本化布局把标题/描述/品牌渲染成图直接入素材库；CI 覆盖后端单元与集成、前端类型检查与构建、第三方依赖许可扫描。开发和测试使用本机 MySQL 8.0.35 和 S3 兼容存储，全程不使用 Docker。 [开发设计文档](./doc/GEO智推矩阵开发设计文档.md) · [计划完成记录](./doc/GEO智推矩阵计划完成记录.md) · [变更记录](./doc/GEO智推矩阵变更记录.md)
 
 ## 本地启动
 
@@ -63,14 +63,14 @@ $env:GEO_DB_PASSWORD = 'geo_matrix_dev_2026'
 
 ### 2. 启动 API 与 Worker
 
-启动时默认通过 Flyway 执行 V1 至 V18 的数据库迁移，项目账号需对 `geo_matrix` 具建表权限。数据库不可用时进程启动失败；仅做连通性诊断可设置 `GEO_DB_MIGRATE=false` 跳过迁移。
+启动时默认通过 Flyway 执行 V1 至 V21 的数据库迁移，项目账号需对 `geo_matrix` 具建表权限。数据库不可用时进程启动失败；仅做连通性诊断可设置 `GEO_DB_MIGRATE=false` 跳过迁移。
 
 ```powershell
 mvn -f backend/pom.xml package
 java -jar backend/target/geo-matrix-0.1.0-SNAPSHOT.jar --spring.profiles.active=api
 ```
 
-在具有相同连接配置的另一终端启动 Worker。它以无 Web 端口的后台进程运行，Spring 定时任务调度仅在 `worker` profile 启用；AI 创作的子任务由此进程认领，未启动时请求会停在「待处理」。
+在具有相同连接配置的另一终端启动 Worker。它以无 Web 端口的后台进程运行，Spring 定时任务调度仅在 `worker` profile 启用；AI 创作子任务与素材派生（缩略图、压缩版、视频封面帧）都由它认领，未启动时分别停在「待处理」和「生成中」。
 
 ```powershell
 java -jar backend/target/geo-matrix-0.1.0-SNAPSHOT.jar --spring.profiles.active=worker
@@ -99,9 +99,9 @@ OpenAPI 文档在 `/v3/api-docs`，接口调试页在 [Swagger UI](http://127.0.
 10. 稿件与审核。`POST /api/v1/content-drafts` 建稿，`POST /api/v1/content-drafts/{id}/revisions` 保存新版本，`POST /api/v1/content-drafts/{id}/submit` 提交审核，`POST /api/v1/content-revisions/{id}/review` 通过或退回。退回必填理由，限项目审核人员或租户管理员操作。审核辅助：`GET /api/v1/content-drafts/{id}/review-hints` 按企业知识库检查品牌用名、城市主题一致性、绝对化用语与证书案例来源，只提示不替代人工审核。
 11. 预览与确认。支持人工交付、服务端到点、平台原生定时与终端执行四种执行方式；终端计划确认后进入待启动（READY），由在线终端启动后转进行中。视频计划的去重策略按计划内不复用、账号内不复用或允许复用，在预览中冻结稿件分配。`POST /api/v1/publish-plans/{id}/preview` 展开时点、账号与内容，并返回容量和冲突。`GET /api/v1/publish-plans/{id}/previews/{previewId}/candidates?offset=0&limit=50` 分页读取冻结候选。`POST /api/v1/publish-previews/{id}/confirm` 接收 `planRevision` 和 `acceptedSkippedCandidateIds`，跳过项使用预览中的 `index`。资源组稿由审核人员或租户管理员确认。账号日额度按租户时区的计划日统计。计划可在排期规则里设置 `minIntervalMinutes`（账号最小间隔，1～1440 分钟，留空不限制）：预览把同一账号相邻两条发布项间距不足的候选标为 `INTERVAL_TOO_SHORT`，既对照本计划内已排入的候选，也对照本项目其他计划的现存发布项（含首日零点之前、末日之后的相邻项）；间隔恰好等于该值视为满足。确认时在同一事务内复核，预览后被其他计划占到临近时点的返回 409 `PREVIEW_STALE`。确认支持 `Idempotency-Key` 重放。
 12. 发布执行。Worker 先在短事务内发放发送许可，再在事务外经本地替身投递，结果归并后写尝试。平台原生定时（`PLATFORM_NATIVE`）在提交窗口内提前提交：Worker 认领窗口内的到期项，先按渠道规范校验内容、带解密令牌提交，并保存平台排期计划标识（`platformPlanId`），进入已提交；计划时点已过的项（Worker 停机或重试退避跨过窗口）改为立即提交，不会滞留。计划时点到达后才查询平台结果，同一项按 `GEO_PUBLISH_NATIVE_QUERY_INTERVAL_SECONDS` 退避，适配器返回"仍在排期"时保持已提交，回传实际发布时间则置已发布，超过 `GEO_PUBLISH_NATIVE_QUERY_TIMEOUT_HOURS` 仍无结果转待确认。`GET /api/v1/publish-records?projectId=&status=MANUAL_REQUIRED&contentType=` 筛选已到点的人工待办。`GET /api/v1/publish-items/{id}/materials` 下载排期版本的文案和有序原件 ZIP。`POST /api/v1/publish-items/{id}/receipt` 登记人工回执，已发布须填 `externalId` 或 `receiptUrl`，未发布须填 `note`。`POST /api/v1/publish-items/batch-receipt` 对多条人工项批量回执。`POST /api/v1/publish-items/batch-reconcile` 对多条待确认项逐条批量对账，`POST /api/v1/publish-items/batch-retry` 对多条失败或等待重试项批量重排队。`POST .../retry` 重试失败项时重新校验日额度，`POST .../skip` 跳过尚可取消的项。结果未知（`UNKNOWN`）的项由项目审核人员或租户管理员调用 `POST /api/v1/publish-items/{id}/reconcile` 对账，须填写核对理由，核为已发布时还须提供作品 ID 或凭证链接。回执与对账可填已核验的 `publishedAt`（ISO 8601，含时区）。`POST /api/v1/publish-items/{id}/evidence`（multipart，可带截图）登记发布回执或搜索凭证，`GET` 读取列表，`GET /api/v1/publish-evidence/{id}/download` 下载截图，`DELETE /api/v1/publish-evidence/{id}` 删除。
-13. 素材派生：`POST /api/v1/media-assets/{id}/variants` 生成/重算缩略图与压缩版，`GET .../variants` 看规格，`GET .../download?kind=ORIGINAL|THUMBNAIL|COMPRESSED` 取签名地址，`GET .../thumbnail` 内联缩略图。
+13. 素材派生：入库与重算都只排队，由 Worker 异步生成缩略图、压缩版或视频封面帧。`POST /api/v1/media-assets/{id}/variants` 提交重算（返回当前派生行，未完成的显示 `PENDING`），`GET .../variants` 看规格与状态，`GET .../download?kind=ORIGINAL|THUMBNAIL|COMPRESSED` 取签名地址，`GET .../thumbnail` 内联缩略图（视频封面未就绪时返回明确提示）。
 14. 文本资源与算粒：`GET|POST /api/v1/text-resources`、`PATCH /api/v1/text-resources/{id}`、`GET|POST /api/v1/resource-groups`、`GET /api/v1/grain-wallet`、`GET /api/v1/grain-wallet/ledger`、`POST /api/v1/grain-wallet/grant`（演示充值，仅管理员）。
-15. 素材入库：`POST /api/v1/media-assets/uploads`（项目、文件名、类型、大小）拿签名地址 → 直传 PUT → `POST /api/v1/media-assets/uploads/{id}/complete` 校验入库；未配桶 CORS 时用 `POST /api/v1/media-assets/{id}/content`（multipart）经 API 中转。列表 `GET /api/v1/media-assets?projectId=...`，归组/归档 `PATCH /api/v1/media-assets/{id}`，分组 `GET|POST /api/v1/media-groups`。
+15. 素材入库：`POST /api/v1/media-assets/uploads`（项目、文件名、类型、大小）拿签名地址 → 直传 PUT → `POST /api/v1/media-assets/uploads/{id}/complete` 校验入库；未配桶 CORS 时用 `POST /api/v1/media-assets/{id}/content`（multipart）经 API 中转。列表 `GET /api/v1/media-assets?projectId=...` 支持游标分页：`limit` 取 1～200（默认 200），下一页把上一页最后一条的 `id` 作为 `beforeId` 传入；游标必须属于该项目，否则 400。归组/归档 `PATCH /api/v1/media-assets/{id}`，分组 `GET|POST /api/v1/media-groups`。批量重算派生 `POST /api/v1/media-assets/variants/regenerate`（`projectId` 与 1～100 个 `assetIds`）逐条隔离失败，返回排队、跳过与失败明细；同一素材同时只保留一个未完成任务。
 16. 发布计划草稿：`POST /api/v1/publish-plans`（项目、任务名、用途、内容类型、执行方式、时区、排期、候选选择）→ `PATCH /api/v1/publish-plans/{id}`（必须带 `planRevision`，每次修改递增版本并写入不可变快照；版本过期返回 409 `PLAN_REVISION_STALE`）→ `GET /api/v1/publish-plans?projectId=...` 与 `GET /api/v1/publish-plans/{id}/versions`。草稿维护限租户管理员或该项目运营人员，审核人员只读。
 17. 计划控制。项目审核人员或租户管理员可调用 `POST /api/v1/publish-plans/{id}/pause`、`/resume` 和 `/stop`。停止取消尚未开始的项，保留已到期的人工回执入口以及已提交或待确认的自动项；平台原生定时中平台已排期的项由恢复任务按适配器取消能力撤销，撤销失败或渠道不支持撤销时在发布项上留痕，平台仍会按原排期发布。
 18. 工作台。 `GET /api/v1/workbench?projectId=&date=YYYY-MM-DD` 按租户时区汇总发布记录，省略日期时使用租户当天。发布成功按回执确认日期统计，其余状态按计划日期统计。模拟成功和待确认分别显示，试发有单独标记。点击工作台卡片进入相同日期和分类的明细；`GET /api/v1/publish-records` 新增可选的 `date`、`bucket`、`limit` 和 `beforeId`，后续页用上一页最后一条的发布项 ID 作为 `beforeId`。
@@ -110,7 +110,9 @@ OpenAPI 文档在 `/v3/api-docs`，接口调试页在 [Swagger UI](http://127.0.
 21. 恢复演练。`GET /api/v1/monitoring?projectId=` 返回可执行队列积压与最老延迟、发布项状态分布、阻塞与待确认数量、渠道回调事件、创作任务失败率、账号与算粒状态及恢复累计。租户管理员可调用 `POST /api/v1/monitoring/recovery/drill`，对本租户执行租约恢复、等待重试重排队、渠道事件重放和尝试计数修复。`GET /api/v1/monitoring/recovery/verify` 核验本租户算粒总账、已确认作品数与尝试次数一致性。
 22. 终端执行。管理端 `POST /api/v1/executors/pair-codes` 为项目和账号范围签发配对码（15 分钟内有效、一次使用），设备在终端用 `POST /api/v1/executors/pair` 换取设备凭据后，以 `X-Executor-Token` 请求头调用 `POST /api/v1/executors/heartbeat`（上报版本；在线与否按心跳时间与 `GEO_EXECUTOR_OFFLINE_SECONDS` 判定，版本过低时把原因写入设备的最近错误）、`POST /api/v1/executors/claim`（只返回已授权账号、计划已启动且到点的发布项，带尝试 ID）、`POST /api/v1/publish-attempts/{attemptId}/begin`（发放发送许可并返回稳定业务键）、`POST /api/v1/publish-attempts/{attemptId}/extend`（发布耗时长于租约时续租，只延长到期时间，不改状态、不增尝试）与 `POST /api/v1/publish-attempts/{attemptId}/report`（回传 DELIVERED／REJECTED／UNKNOWN／BLOCKED，按事件去重；租约失效后的回传返回 409，需人工对账）。计划侧用 `POST /api/v1/publish-plans/{id}/start` 携带 `deviceId` 启动，服务端复核设备在线、版本与计划账号授权范围；`GET /api/v1/executors?projectId=` 查看设备与授权范围，`PUT /api/v1/executors/{id}/grants` 调整范围，`POST /api/v1/executors/{id}/revoke` 撤销后立即停止新认领与新发送许可。
 
-23. 渠道回调。`POST /api/v1/webhooks/channels/{channel}` 校验 `X-Signature`（SHA-256(secret + 原始报文)），缺少 `GEO_CHANNEL_WEBHOOK_SECRET` 时拒绝回调。报文须带 `eventId`、`itemId`、发送许可的 `businessKey` 和 `result`（`SUCCEEDED`、`FAILED` 或 `UNKNOWN`），可附平台确认的 `publishedAt`。渠道事件按稳定事件标识去重，归并时检查发送尝试和发布项状态。
+23. 模板制图：`GET|POST /api/v1/image-templates`（项目、名称、画布尺寸；布局含背景色与 1～6 个文本槽位）、`PATCH /api/v1/image-templates/{id}`（改布局追加版本、归档）、`GET .../{id}/versions` 看版本历史，`POST .../{id}/render` 渲染到素材库：`titles` 每个标题一张（最多 20），或 `count` 同文案 1～10 张，可指定输出分组。渲染用 Java2D 与 JDK 逻辑字体（不内嵌商用字体），产物来源标记 `TEMPLATE` 并自动排队派生。
+
+24. 渠道回调。`POST /api/v1/webhooks/channels/{channel}` 校验 `X-Signature`（SHA-256(secret + 原始报文)），缺少 `GEO_CHANNEL_WEBHOOK_SECRET` 时拒绝回调。报文须带 `eventId`、`itemId`、发送许可的 `businessKey` 和 `result`（`SUCCEEDED`、`FAILED` 或 `UNKNOWN`），可附平台确认的 `publishedAt`。渠道事件按稳定事件标识去重，归并时检查发送尝试和发布项状态。
 
 ### 3. 独立启动管理端
 
@@ -133,11 +135,13 @@ npm run dev
 | 位置 | 职责 |
 | --- | --- |
 | `frontend/src/` | Vue 3、TypeScript、Element Plus 管理端，含路由、工作台和健康接口调用 |
-| `backend/src/main/java/cn/itence/geo/` | `project` 租户、成员、客户项目与访问权限（已交付），`publishing` 发布计划、预览确认、执行器与终端配对/认领/回传（已交付），`creation` 创作与费用、`media` 媒体、`content` 稿件、`channel` 渠道、`delivery` 交付按模块排期 |
-| `frontend/src/views/` | 工作台、登录与初始化、客户项目、成员管理、发布计划（含预览/确认/终端启动）、发布记录（尝试/回执/重试）、执行终端（配对码、设备、授权范围）、素材库（含预览/下载/派生）、企业知识库、提示词管理、AI 一键创作、创作历史、算粒明细、文本资源、矩阵账号、稿件与审核、模块规划占位页 |
+| `backend/src/main/java/cn/itence/geo/` | `project` 租户、成员、客户项目与访问权限，`publishing` 发布计划、预览确认、执行器与终端配对/认领/回传，`creation` 创作与费用，`media` 媒体与派生队列，`graphics` 模板制图，`content` 稿件，`channel` 渠道，`monitoring` 运行可见性 |
+| `frontend/src/views/` | 工作台、登录与初始化、客户项目、成员管理、发布计划（含预览/确认/终端启动）、发布记录（尝试/回执/重试）、执行终端（配对码、设备、授权范围）、素材库（含预览/下载/派生/翻页/批量重算）、模板制图（模板编辑与渲染）、企业知识库、提示词管理、AI 一键创作、创作历史、算粒明细、文本资源、矩阵账号、稿件与审核、模块规划占位页 |
 | `frontend/src/layout/` | 若依式后台布局（侧栏、导航、标签页、内容区）；`menu.ts` 按复刻方案复原原站目录，未实现模块指向规划占位页 |
 | `scripts/dev-mysql.ps1` | 本地开发用 MySQL 8.0.35 独立实例（启动、停止、状态），不使用 Docker |
 | `scripts/dev-s3.ps1` | 本地开发用 S3 兼容存储 s3proxy（启动、停止、状态），不使用 Docker |
+| `scripts/license-scan.mjs` | 第三方依赖许可扫描（后端读 Maven 许可清单、前端读锁文件），CI 与本地共用 |
+| `.github/workflows/ci.yml` | CI：后端单元与集成、前端类型检查与构建、许可扫描三个作业；不声明容器 |
 | `backend/src/main/java/cn/itence/geo/common/` | 统一错误码、登录身份（`auth`）、`Idempotency-Key` 幂等处理、审计日志等横切基础设施 |
 | `backend/src/main/resources/` | API 与 Worker 的共享配置、Worker 进程配置、数据库迁移脚本 |
 | `compose.yaml` | 可选的本地 SeaweedFS。需要本地媒体桶时，设置 S3 凭据后执行 `docker compose --profile local-storage up -d storage` |
@@ -148,7 +152,7 @@ npm run dev
 mvn -f backend/pom.xml test
 ```
 
-单元测试直接运行。集成测试（幂等与审计 9、计划草稿与权限 8、媒体入库 4、媒体派生 3、视频规格 1、知识库与提示词 5、创作链路 3、渠道账号 4、渠道授权 6、稿件与审核 4、审核辅助 2、预览与确认 12、发布执行 4、执行保障与交付 6、平台原生定时与去重 3、批量与通知 3、监控与恢复 3、终端执行 8）需要真实 MySQL 8.0.35 与 S3 兼容存储（本项目不使用 Docker）：预先创建测试库并起好 S3 后设置 `GEO_TEST_DB_*` 与 `GEO_S3_*`，任一未配置时自动跳过（幂等测试键带运行前缀；计划与媒体测试在每个用例前清空组织类数据）。
+单元测试直接运行。集成测试（幂等与审计 9、计划草稿与权限 8、媒体入库 4、媒体派生 4、素材列表分页与批量重算 3、素材处理队列 3、模板制图 2、视频规格 1、知识库与提示词 5、创作链路 3、渠道账号 4、渠道授权 6、稿件与审核 4、审核辅助 2、预览与确认 12、发布执行 4、执行保障与交付 6、平台原生定时与去重 3、批量与通知 3、监控与恢复 3、终端执行 8）需要真实 MySQL 8.0.35 与 S3 兼容存储（本项目不使用 Docker）：预先创建测试库并起好 S3 后设置 `GEO_TEST_DB_*` 与 `GEO_S3_*`，任一未配置时自动跳过（幂等测试键带运行前缀；计划与媒体测试在每个用例前清空组织类数据）。
 
 ```powershell
 $env:GEO_TEST_DB_URL = 'jdbc:mysql://127.0.0.1:3307/geo_matrix_test'
@@ -157,7 +161,24 @@ $env:GEO_TEST_DB_PASSWORD = 'geo_matrix_dev_2026'
 mvn -f backend/pom.xml test
 ```
 
-当前共 178 项：单元 90 项直接执行；其余 88 项集成测试需 `GEO_TEST_DB_*` 指向的 MySQL（部分还需 `GEO_S3_*` 与视频工具）。未配置时报告 `Tests run: 178, Skipped: 88`（执行的 90 项全过）；只配 MySQL 时实测 `Tests run: 178, Failures: 0, Errors: 0, Skipped: 16`，跳过的 16 项依赖 S3 与视频工具，再补齐这两项环境后为 `Skipped: 0`。
+当前共 195 项：单元 96 项直接执行；其余 99 项集成测试需 `GEO_TEST_DB_*` 指向的 MySQL（其中 19 项还需 `GEO_S3_*`）。未配置数据库时报告 `Tests run: 195, Skipped: 99`（执行的 96 项全过）；只配 MySQL 时实测 `Tests run: 195, Failures: 0, Errors: 0, Skipped: 19`（CI 即此口径，跳过项依赖对象存储）；补齐 S3 后为本机全绿 `Tests run: 195, Failures: 0, Errors: 0, Skipped: 0`。
+
+## 持续集成与分支策略
+
+[![CI](https://github.com/lovemwei/geo_matrix/actions/workflows/ci.yml/badge.svg)](https://github.com/lovemwei/geo_matrix/actions/workflows/ci.yml)
+
+- 流水线 [.github/workflows/ci.yml](./.github/workflows/ci.yml) 三个作业：后端（`mvn -B -f backend/pom.xml test`，用托管镜像自带的 MySQL 8.0 建 `geo_matrix_test`）、前端（`npm ci` + `npm run build`）、第三方依赖许可扫描（[`scripts/license-scan.mjs`](./scripts/license-scan.mjs)）。
+- 不声明容器：本项目不使用 Docker，CI 也不使用 `services:`；依赖对象存储的 19 项集成用例在 CI 自动跳过，因此发布前仍以本机全绿基线为准。
+- 分支模型、`main` 保护规则、提交与发布标签、许可判定口径与处置决定、常见失败排查见[分支策略与持续集成](./doc/分支策略与持续集成.md)。
+
+```powershell
+# 与 CI 等价的三步（本机；先起 3307 与 19000 并设置 GEO_TEST_DB_* / GEO_S3_*）
+mvn -o -f backend/pom.xml test
+cd frontend; npm ci; npm run build; cd ..
+mvn -B -f backend/pom.xml org.codehaus.mojo:license-maven-plugin:2.4.0:add-third-party -Dlicense.excludedScopes=test
+node scripts/license-scan.mjs backend
+node scripts/license-scan.mjs frontend
+```
 
 ## 连接配置
 
@@ -170,6 +191,10 @@ mvn -f backend/pom.xml test
 | `GEO_STORAGE_UPLOAD_TTL_MINUTES`、`GEO_STORAGE_ENSURE_BUCKET` | 预签名有效期（默认 15 分钟）、启动时幂等建桶（默认 `true`） |
 | `GEO_MEDIA_MAX_IMAGE_BYTES`、`GEO_MEDIA_MAX_VIDEO_BYTES` | 图片 15MB、视频 200MB 入库上限 |
 | `GEO_MEDIA_MAX_VIDEO_DURATION_SECONDS` | 视频时长上限（能解析出时长时校验），默认 300 秒 |
+| `GEO_MEDIA_PROCESSING_POLL_INTERVAL_MS`、`GEO_MEDIA_PROCESSING_INITIAL_DELAY_MS` | 素材派生队列的 Worker 轮询与首次延迟，默认 2000 / 3000 毫秒 |
+| `GEO_MEDIA_PROCESSING_BATCH_SIZE` | 单轮认领上限，默认 5 |
+| `GEO_MEDIA_PROCESSING_LEASE_SECONDS` | 处理租约，超时未完成则由下一轮收回重排，默认 120 秒 |
+| `GEO_MEDIA_PROCESSING_MAX_ATTEMPTS`、`GEO_MEDIA_PROCESSING_RETRY_BACKOFF_SECONDS` | 失败重试上限与线性退避基数，默认 3 次 / 60 秒 |
 | `GEO_TEXT_MODEL_PROVIDER`、`GEO_IMAGE_MODEL_PROVIDER` | 文本／图片模型实现，默认 `stub`（本地确定性替身） |
 | `GEO_GRAIN_PRICE_TITLE/TOPIC/DESCRIPTION/IMAGE` | 每单位算粒单价，默认 1/1/2/10 |
 | `GEO_CREATION_POLL_INTERVAL_MS` | Worker 轮询间隔，默认 2000 毫秒 |

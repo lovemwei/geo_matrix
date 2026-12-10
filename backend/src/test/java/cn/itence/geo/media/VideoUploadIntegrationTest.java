@@ -56,6 +56,9 @@ class VideoUploadIntegrationTest {
     @Autowired
     ObjectMapper objectMapper;
 
+    @Autowired
+    MediaProcessingProcessor processor;
+
     private String token;
     private String projectId;
 
@@ -74,6 +77,11 @@ class VideoUploadIntegrationTest {
     void completingVideoRecordsSpecsAndCover() throws Exception {
         byte[] mp4 = VideoProbeTest.encodeMp4(640, 360, 10);
         String assetId = upload("clip.mp4", "video/mp4", mp4);
+
+        // 规格与封面由 Worker 处理：先跑一轮队列
+        assertThat(processor.processOnce(5)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM media_processing_job WHERE asset_id = ? AND status = 'READY'",
+                Integer.class, assetId)).isEqualTo(1);
 
         JsonNode asset = findAsset(assetId);
         assertThat(asset.get("durationMs").asLong()).isBetween(800L, 1300L);
@@ -98,10 +106,12 @@ class VideoUploadIntegrationTest {
         assertThat(thumbnail.getBody()).isNotNull();
         assertThat(thumbnail.getBody().length).isGreaterThan(100);
 
-        // 重算封面同样成功
+        // 重算封面：排队后再跑一轮，结果仍可读
         JsonNode regenerated = post("/api/v1/media-assets/" + assetId + "/variants", token, Map.of()).getBody();
         assertThat(regenerated).hasSize(1);
-        assertThat(regenerated.get(0).get("status").asText()).isEqualTo("READY");
+        assertThat(processor.processOnce(5)).isEqualTo(1);
+        assertThat(get("/api/v1/media-assets/" + assetId + "/variants", token).getBody().get(0)
+                .get("status").asText()).isEqualTo("READY");
     }
 
     private JsonNode findAsset(String assetId) {

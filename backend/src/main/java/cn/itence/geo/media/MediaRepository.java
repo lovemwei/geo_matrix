@@ -5,7 +5,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Component;
@@ -44,8 +46,15 @@ public class MediaRepository {
                 String.class, assetId, tenantId, projectId).isEmpty();
     }
 
+    /** 组稿等内部场景需要整组素材，不受接口分页上限约束。 */
     public List<MediaAsset> listAssets(String tenantId, String projectId, String status,
                                        String groupId, String source) {
+        return listAssets(tenantId, projectId, status, groupId, source, null, null, Integer.MAX_VALUE);
+    }
+
+    /** 游标分页：按 (created_at, id) 倒序，before 为空表示第一页；name 为文件名包含匹配。 */
+    public List<MediaAsset> listAssets(String tenantId, String projectId, String status,
+                                       String groupId, String source, String name, MediaAsset before, int limit) {
         StringBuilder sql = new StringBuilder(selectAsset()).append(" WHERE tenant_id = ? AND project_id = ?");
         List<Object> args = new ArrayList<>(List.of(tenantId, projectId));
         if (status != null) {
@@ -60,7 +69,18 @@ public class MediaRepository {
             sql.append(" AND source = ?");
             args.add(source);
         }
-        sql.append(" ORDER BY created_at DESC");
+        if (name != null) {
+            // LOCATE 不做通配符解释，用户输入的 % 和 _ 按普通字符匹配
+            sql.append(" AND LOCATE(?, original_name) > 0");
+            args.add(name);
+        }
+        if (before != null) {
+            sql.append(" AND (created_at < ? OR (created_at = ? AND id < ?))");
+            Timestamp createdAt = Timestamp.from(before.createdAt());
+            args.addAll(List.of(createdAt, createdAt, before.id()));
+        }
+        sql.append(" ORDER BY created_at DESC, id DESC LIMIT ?");
+        args.add(limit);
         return jdbc.query(sql.toString(), assetMapper(), args.toArray());
     }
 
@@ -90,6 +110,19 @@ public class MediaRepository {
     public record VariantRow(String id, String assetId, String kind, String objectKey, String contentType,
                               Integer width, Integer height, Long sizeBytes, String status, String error,
                               Instant createdAt) {
+    }
+
+    /** 排队时给派生行占位：已有同类型派生（无论是 READY 还是 FAILED）保持原值，重算期间旧结果继续可读。 */
+    public void ensureVariantPending(MediaAsset asset, String kind, String objectKey, Instant now) {
+        try {
+            jdbc.update("INSERT INTO media_variant (id, tenant_id, project_id, asset_id, kind, object_key, status, "
+                            + "created_at) SELECT ?, ?, ?, ?, ?, ?, 'PENDING', ? FROM DUAL "
+                            + "WHERE NOT EXISTS (SELECT 1 FROM media_variant WHERE asset_id = ? AND kind = ?)",
+                    UUID.randomUUID().toString(), asset.tenantId(), asset.projectId(), asset.id(), kind,
+                    objectKey, Timestamp.from(now), asset.id(), kind);
+        } catch (DuplicateKeyException duplicate) {
+            // 并发排队由唯一键兜底，保留已有派生
+        }
     }
 
     /** 派生结果落库：同素材同类型覆盖写，重复处理不会产生多条。 */
@@ -148,12 +181,21 @@ public class MediaRepository {
                                 String objectKey, String contentType, long sizeBytes, Integer width,
                                 Integer height, String checksum, String createdBy, java.time.Instant createdAt,
                                 String jobId, int outputNo) {
+        insertGeneratedAsset(id, tenantId, projectId, groupId, "AI", originalName, objectKey, contentType,
+                sizeBytes, width, height, checksum, createdBy, createdAt, jobId, outputNo);
+    }
+
+    /** 模板渲染等本机生成的素材：来源单独标记，便于按来源筛选与追溯。 */
+    public void insertGeneratedAsset(String id, String tenantId, String projectId, String groupId, String source,
+                                     String originalName, String objectKey, String contentType, long sizeBytes,
+                                     Integer width, Integer height, String checksum, String createdBy,
+                                     java.time.Instant createdAt, String jobId, int outputNo) {
         jdbc.update("INSERT INTO media_asset (id, tenant_id, project_id, group_id, source, original_name, "
                         + "object_key, content_type, size_bytes, width, height, checksum, status, created_by, "
                         + "created_at, updated_at, completed_at, creation_job_id, output_no) "
-                        + "VALUES (?, ?, ?, ?, 'AI', ?, ?, ?, ?, ?, ?, ?, 'READY', ?, ?, ?, ?, ?, ?)",
-                id, tenantId, projectId, groupId, originalName, objectKey, contentType, sizeBytes, width, height,
-                checksum, createdBy, java.sql.Timestamp.from(createdAt), java.sql.Timestamp.from(createdAt),
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'READY', ?, ?, ?, ?, ?, ?)",
+                id, tenantId, projectId, groupId, source, originalName, objectKey, contentType, sizeBytes, width,
+                height, checksum, createdBy, java.sql.Timestamp.from(createdAt), java.sql.Timestamp.from(createdAt),
                 java.sql.Timestamp.from(createdAt), jobId, outputNo);
     }
 

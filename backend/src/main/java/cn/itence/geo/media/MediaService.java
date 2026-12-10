@@ -29,12 +29,18 @@ import cn.itence.geo.project.ProjectAccessGuard;
 @Component
 public class MediaService {
 
+    /** 列表单页上限与批量重算上限：与前端分页、批量选择保持一致。 */
+    private static final int MAX_PAGE_SIZE = 200;
+    private static final int MAX_BATCH_SIZE = 100;
+
     private final MediaRepository repository;
     private final MediaStorage storage;
     private final ProjectAccessGuard guard;
     private final AuditRecorder audit;
     private final ImageVariantProcessor variants;
     private final VideoProbe videoProbe;
+    private final MediaProcessingRepository jobs;
+    private final MediaDerivation derivation;
     private final long maxImageBytes;
     private final long maxVideoBytes;
     private final Duration uploadTtl;
@@ -43,6 +49,7 @@ public class MediaService {
 
     public MediaService(MediaRepository repository, MediaStorage storage, ProjectAccessGuard guard,
                         AuditRecorder audit, ImageVariantProcessor variants, VideoProbe videoProbe,
+                        MediaProcessingRepository jobs, MediaDerivation derivation,
                         @Value("${geo.media.max-image-bytes:15728640}") long maxImageBytes,
                         @Value("${geo.media.max-video-bytes:209715200}") long maxVideoBytes,
                         @Value("${geo.storage.upload-ttl-minutes:15}") int uploadTtlMinutes,
@@ -54,6 +61,8 @@ public class MediaService {
         this.audit = audit;
         this.variants = variants;
         this.videoProbe = videoProbe;
+        this.jobs = jobs;
+        this.derivation = derivation;
         this.maxVideoDurationMs = maxVideoDurationSeconds * 1000L;
         this.maxImageBytes = maxImageBytes;
         this.maxVideoBytes = maxVideoBytes;
@@ -69,7 +78,7 @@ public class MediaService {
                                 String originalName, String contentType, long sizeBytes, Integer width,
                                 Integer height, Long durationMs, String checksum, String status,
                                 Instant createdAt, Instant completedAt) {
-        static AssetResponse of(MediaAsset asset) {
+        public static AssetResponse of(MediaAsset asset) {
             return new AssetResponse(asset.id(), asset.projectId(), asset.groupId(), asset.source(),
                     asset.originalName(), asset.contentType(), asset.sizeBytes(), asset.width(), asset.height(),
                     asset.durationMs(), asset.checksum(), asset.status(), asset.createdAt(), asset.completedAt());
@@ -134,8 +143,8 @@ public class MediaService {
         audit.record(new AuditRecorder.AuditEntry(operator.tenantId(), operator.memberId(), "media.asset.ready",
                 "media_asset", asset.id(), null,
                 Map.of("sizeBytes", stored.size(), "contentType", asset.contentType())));
-        // 派生失败不影响入库本身：记录失败原因，可稍后重新处理
-        deriveQuietly(asset.id());
+        // 派生交给 Worker：入库响应只排队，缩略图与压缩版稍后就绪（设计文档 §5、§7）
+        queueDerivation(asset, operator.memberId(), "DERIVE");
         return AssetResponse.of(repository.findAsset(asset.id())
                 .orElseThrow(() -> new BusinessException(ErrorCode.INTERNAL_ERROR, null)));
     }
@@ -165,15 +174,35 @@ public class MediaService {
         return complete(operator, assetId, null);
     }
 
+    /**
+     * 素材列表：按 (创建时间, id) 倒序游标分页。beforeId 传上一页最后一条的 id，
+     * 不传即第一页；limit 夹在 1～200，默认 200。
+     */
     public List<AssetResponse> list(AuthenticatedOperator operator, String projectId, String status,
-                                    String groupId, String source) {
+                                    String groupId, String source, String name, String beforeId, int limit) {
         ClientProject project = guard.requireViewable(operator, projectId);
+        if (limit < 1 || limit > MAX_PAGE_SIZE) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    "每页素材数须在 1 至 " + MAX_PAGE_SIZE + " 之间");
+        }
         String normalizedStatus = status == null || status.isBlank() ? null : status.trim().toUpperCase();
         if (normalizedStatus != null && !List.of("PENDING", "READY", "ARCHIVED").contains(normalizedStatus)) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "状态取值不受支持: " + status);
         }
         String normalizedSource = source == null || source.isBlank() ? null : source.trim().toUpperCase();
-        return repository.listAssets(operator.tenantId(), project.id(), normalizedStatus, groupId, normalizedSource)
+        String normalizedName = name == null || name.isBlank() ? null : name.trim();
+        if (normalizedName != null && normalizedName.length() > 64) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "文件名关键字最长 64 个字符");
+        }
+        MediaAsset before = null;
+        if (beforeId != null && !beforeId.isBlank()) {
+            before = repository.findAsset(beforeId.trim())
+                    .filter(asset -> operator.tenantId().equals(asset.tenantId())
+                            && project.id().equals(asset.projectId()))
+                    .orElseThrow(() -> new BusinessException(ErrorCode.VALIDATION_FAILED, "分页游标无效"));
+        }
+        return repository.listAssets(operator.tenantId(), project.id(), normalizedStatus, groupId,
+                        normalizedSource, normalizedName, before, limit)
                 .stream().map(AssetResponse::of).collect(Collectors.toList());
     }
 
@@ -210,23 +239,90 @@ public class MediaService {
     public record Thumbnail(byte[] bytes, String contentType) {
     }
 
-    /** 重新生成派生（补历史素材或处理失败后重试）。 */
+    /** 重新生成派生：只排队，由 Worker 执行；已有可用派生在重算完成前继续可读。 */
     @Transactional
     public List<VariantResponse> regenerateVariants(AuthenticatedOperator operator, String assetId) {
         MediaAsset asset = requireAssetForWrite(operator, assetId);
         if (!"READY".equals(asset.status())) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "素材尚未入库完成，无法派生");
         }
-        if (asset.contentType().startsWith("video/")) {
-            deriveVideoCover(asset);
-        } else if (asset.contentType().startsWith("image/")) {
-            derive(asset);
-        } else {
+        if (!asset.contentType().startsWith("video/") && !asset.contentType().startsWith("image/")) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "该素材类型没有可生成的派生");
         }
-        audit.record(new AuditRecorder.AuditEntry(operator.tenantId(), operator.memberId(),
-                "media.variant.regenerated", "media_asset", asset.id(), null, Map.of()));
+        queueDerivation(asset, operator.memberId(), "REGENERATE");
         return listVariants(operator, assetId);
+    }
+
+    public record BatchRegenerateResult(int requested, int queued, int skipped, List<BatchFailure> failures) {
+    }
+
+    public record BatchFailure(String assetId, String message) {
+    }
+
+    /**
+     * 批量重算派生：单次最多 100 个，逐条隔离失败。未入库、非图片视频的素材计入跳过；
+     * 不属于本项目或无权的 id 计入失败。只排队，实际处理由 Worker 完成。
+     */
+    public BatchRegenerateResult regenerateBatch(AuthenticatedOperator operator, String projectId,
+                                                 List<String> assetIds) {
+        ClientProject project = guard.requirePlanEditor(operator, projectId);
+        List<String> ids = assetIds == null ? List.of() : assetIds.stream()
+                .filter(java.util.Objects::nonNull)
+                .map(String::trim)
+                .filter(id -> !id.isEmpty())
+                .distinct()
+                .toList();
+        if (ids.isEmpty()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "请选择要重算派生的素材");
+        }
+        if (ids.size() > MAX_BATCH_SIZE) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    "单次最多重算 " + MAX_BATCH_SIZE + " 个素材");
+        }
+        int queued = 0;
+        int skipped = 0;
+        List<BatchFailure> failures = new java.util.ArrayList<>();
+        for (String id : ids) {
+            MediaAsset asset = repository.findAsset(id).orElse(null);
+            if (asset == null || !operator.tenantId().equals(asset.tenantId())
+                    || !project.id().equals(asset.projectId())) {
+                failures.add(new BatchFailure(id, "素材不存在或不属于该项目"));
+                continue;
+            }
+            if (!"READY".equals(asset.status())
+                    || (!asset.contentType().startsWith("image/") && !asset.contentType().startsWith("video/"))) {
+                skipped++;
+                continue;
+            }
+            try {
+                queueDerivation(asset, operator.memberId(), "REGENERATE");
+                queued++;
+            } catch (RuntimeException ex) {
+                failures.add(new BatchFailure(id, MediaDerivation.cropError(ex.getMessage())));
+            }
+        }
+        audit.record(new AuditRecorder.AuditEntry(operator.tenantId(), operator.memberId(),
+                "media.variant.batch_queued", "client_project", project.id(), null,
+                Map.of("requested", ids.size(), "queued", queued, "skipped", skipped,
+                        "failed", failures.size())));
+        return new BatchRegenerateResult(ids.size(), queued, skipped, failures);
+    }
+
+    /** 排队派生：写一条未完成任务并给派生行占位，重复提交复用已有任务。 */
+    public void queueDerivation(MediaAsset asset, String operatorId, String kind) {
+        Instant now = Instant.now();
+        String jobId = jobs.enqueue(asset.tenantId(), asset.projectId(), asset.id(), kind, operatorId, now)
+                .orElse(null);
+        for (MediaDerivation.Target target : derivation.targets(asset)) {
+            repository.ensureVariantPending(asset, target.kind(), target.objectKey(), now);
+        }
+        Map<String, Object> detail = new java.util.LinkedHashMap<>();
+        detail.put("kind", kind);
+        if (jobId != null) {
+            detail.put("jobId", jobId);
+        }
+        audit.record(new AuditRecorder.AuditEntry(asset.tenantId(), operatorId, "media.variants.queued",
+                "media_asset", asset.id(), null, detail));
     }
 
     public List<VariantResponse> listVariants(AuthenticatedOperator operator, String assetId) {
@@ -255,11 +351,16 @@ public class MediaService {
     /** 缩略图字节：没有派生时按需生成，供列表预览使用。 */
     public Thumbnail thumbnail(AuthenticatedOperator operator, String assetId) {
         MediaAsset asset = requireAssetVisible(operator, assetId);
-        MediaRepository.VariantRow variant = repository.findVariant(asset.id(), "THUMBNAIL")
-                .filter(row -> "READY".equals(row.status()))
-                .orElse(null);
-        if (variant != null) {
-            return new Thumbnail(storage.read(variant.objectKey()), variant.contentType());
+        MediaRepository.VariantRow thumbnail = repository.findVariant(asset.id(), "THUMBNAIL").orElse(null);
+        if (thumbnail != null && "READY".equals(thumbnail.status())) {
+            return new Thumbnail(storage.read(thumbnail.objectKey()), thumbnail.contentType());
+        }
+        if (asset.contentType().startsWith("video/")) {
+            // 视频封面由 Worker 抽帧：区分"生成中"与"解析失败"，不拿原件当图片解析
+            String reason = thumbnail != null && "FAILED".equals(thumbnail.status()) && thumbnail.error() != null
+                    ? "封面帧生成失败：" + thumbnail.error()
+                    : "封面帧生成中，请稍后重试";
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, reason);
         }
         byte[] original = storage.read(asset.objectKey());
         ImageVariantProcessor.Variant generated = variants.thumbnail(original);
@@ -284,83 +385,6 @@ public class MediaService {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED,
                     "视频分辨率 " + result.width() + "×" + result.height() + " 超过 4096 上限");
         }
-    }
-
-    private void deriveQuietly(String assetId) {
-        try {
-            repository.findAsset(assetId).ifPresent(asset -> {
-                if (asset.contentType().startsWith("image/")) {
-                    derive(asset);
-                } else if (asset.contentType().startsWith("video/")) {
-                    deriveVideoCover(asset);
-                }
-            });
-        } catch (RuntimeException ex) {
-            // 记录失败状态，不打断入库响应
-            MediaRepository.VariantRow failed = new MediaRepository.VariantRow(UUID.randomUUID().toString(),
-                    assetId, "THUMBNAIL", assetObjectKey(assetId), null, null, null, null, "FAILED",
-                    crop(ex.getMessage()), Instant.now());
-            repository.upsertVariant(failed);
-        }
-    }
-
-    /** 视频封面：抽帧后按缩略图规格输出 JPEG，抽不到帧就记失败原因。 */
-    private void deriveVideoCover(MediaAsset asset) {
-        String objectKey = asset.projectId() + "/derived/" + asset.id() + "/cover.jpg";
-        VideoProbe.Result result = videoProbe.probe(storage.read(asset.objectKey()));
-        if (result == null) {
-            repository.upsertVariant(new MediaRepository.VariantRow(UUID.randomUUID().toString(), asset.id(),
-                    "THUMBNAIL", objectKey, null, null, null, null, "FAILED",
-                    "无法解析视频规格（需 MP4/MOV）", Instant.now()));
-            return;
-        }
-        repository.updateVideoMetadata(asset.id(), result.durationMs(), result.width(), result.height());
-        ImageVariantProcessor.Variant cover = variants.fromImage(result.coverFrame(),
-                ImageVariantProcessor.THUMBNAIL_MAX_EDGE, 0.8f);
-        if (cover == null) {
-            repository.upsertVariant(new MediaRepository.VariantRow(UUID.randomUUID().toString(), asset.id(),
-                    "THUMBNAIL", objectKey, null, null, null, null, "FAILED",
-                    "封面帧抽取失败", Instant.now()));
-            return;
-        }
-        storage.put(objectKey, cover.contentType(), cover.bytes().length,
-                new java.io.ByteArrayInputStream(cover.bytes()));
-        repository.upsertVariant(new MediaRepository.VariantRow(UUID.randomUUID().toString(), asset.id(),
-                "THUMBNAIL", objectKey, cover.contentType(), cover.width(), cover.height(),
-                (long) cover.bytes().length, "READY", null, Instant.now()));
-    }
-
-    private void derive(MediaAsset asset) {
-        byte[] original = storage.read(asset.objectKey());
-        applyVariant(asset, "THUMBNAIL", asset.projectId() + "/derived/" + asset.id() + "/thumb.jpg",
-                variants.thumbnail(original));
-        applyVariant(asset, "COMPRESSED", asset.projectId() + "/derived/" + asset.id() + "/compressed.jpg",
-                variants.compressed(original));
-    }
-
-    private void applyVariant(MediaAsset asset, String kind, String objectKey,
-                              ImageVariantProcessor.Variant generated) {
-        if (generated == null) {
-            repository.upsertVariant(new MediaRepository.VariantRow(UUID.randomUUID().toString(), asset.id(), kind,
-                    objectKey, null, null, null, null, "FAILED", "无法解析为图片", Instant.now()));
-            return;
-        }
-        storage.put(objectKey, generated.contentType(), generated.bytes().length,
-                new java.io.ByteArrayInputStream(generated.bytes()));
-        repository.upsertVariant(new MediaRepository.VariantRow(UUID.randomUUID().toString(), asset.id(), kind,
-                objectKey, generated.contentType(), generated.width(), generated.height(),
-                (long) generated.bytes().length, "READY", null, Instant.now()));
-    }
-
-    private String assetObjectKey(String assetId) {
-        return repository.findAsset(assetId).map(MediaAsset::objectKey).orElse("");
-    }
-
-    private String crop(String error) {
-        if (error == null) {
-            return null;
-        }
-        return error.length() > 500 ? error.substring(0, 500) : error;
     }
 
     private MediaAsset requireAssetVisible(AuthenticatedOperator operator, String assetId) {

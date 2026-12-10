@@ -17,6 +17,7 @@ import ContentDraftsView from './views/ContentDraftsView.vue'
 import PublishRecordsView from './views/PublishRecordsView.vue'
 import ExecutorsView from './views/ExecutorsView.vue'
 import RoadmapView from './views/RoadmapView.vue'
+import TemplateImageView from './views/TemplateImageView.vue'
 import { roadmapEntries } from './layout/menu'
 import { restoreSession, session } from './stores/session'
 
@@ -46,6 +47,7 @@ export const router = createRouter({
     { path: '/content-drafts', component: ContentDraftsView, meta: { title: '稿件与审核' } },
     { path: '/publish-records', component: PublishRecordsView, meta: { title: '发布记录' } },
     { path: '/executors', component: ExecutorsView, meta: { title: '执行终端' } },
+    { path: '/templates', component: TemplateImageView, meta: { title: '模板制图' } },
     { path: '/projects', component: ProjectsView, meta: { title: '客户项目' } },
     { path: '/members', component: MembersView, meta: { title: '成员管理', adminOnly: true } },
     ...roadmapRoutes,

@@ -1,0 +1,137 @@
+name: CI
+
+# 触发：主干推送、合入主干的 PR、手动执行。
+# 约束：本项目不使用 Docker —— 数据库用 GitHub 托管镜像自带的 MySQL 8.0，不声明 services 容器。
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: 后端（单元 + 集成）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: 启动托管镜像自带的 MySQL 8.0 并建测试库
+        run: |
+          set -euo pipefail
+          sudo systemctl start mysql.service || sudo service mysql start
+          # 镜像里 root 可能是 auth_socket（sudo 直连）或密码 root，两种都兼容
+          MYSQL=""
+          for attempt in $(seq 1 30); do
+            if sudo mysql -e "SELECT 1" >/dev/null 2>&1; then
+              MYSQL="sudo mysql"
+              break
+            fi
+            if mysql -uroot -proot -e "SELECT 1" >/dev/null 2>&1; then
+              MYSQL="mysql -uroot -proot"
+              break
+            fi
+            sleep 1
+          done
+          if [ -z "$MYSQL" ]; then
+            echo "MySQL 未在 3306 就绪，无法建测试库" >&2
+            exit 1
+          fi
+          mysql --version
+          $MYSQL --default-character-set=utf8mb4 -e "CREATE DATABASE IF NOT EXISTS geo_matrix_test CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
+          $MYSQL -e "CREATE USER IF NOT EXISTS 'geo_matrix'@'%' IDENTIFIED WITH mysql_native_password BY 'geo_matrix_ci_2026';" \
+            || $MYSQL -e "CREATE USER IF NOT EXISTS 'geo_matrix'@'%' IDENTIFIED BY 'geo_matrix_ci_2026';"
+          $MYSQL -e "GRANT ALL PRIVILEGES ON geo_matrix_test.* TO 'geo_matrix'@'%'; FLUSH PRIVILEGES;"
+
+      - name: 后端测试
+        env:
+          GEO_TEST_DB_URL: jdbc:mysql://127.0.0.1:3306/geo_matrix_test?allowPublicKeyRetrieval=true&sslMode=PREFERRED
+          GEO_TEST_DB_USER: geo_matrix
+          GEO_TEST_DB_PASSWORD: geo_matrix_ci_2026
+        run: mvn -B -f backend/pom.xml test
+
+      - name: 归档测试报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: backend/target/surefire-reports/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  frontend:
+    name: 前端（类型检查 + 生产构建）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 类型检查与生产构建
+        run: npm run build
+
+  licenses:
+    name: 第三方依赖许可扫描
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: 安装 Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 生成后端第三方许可清单
+        run: mvn -B -f backend/pom.xml org.codehaus.mojo:license-maven-plugin:2.4.0:add-third-party -Dlicense.excludedScopes=test
+
+      - name: 扫描后端与前端的许可
+        run: |
+          set -euo pipefail
+          node scripts/license-scan.mjs backend
+          node scripts/license-scan.mjs frontend --include-dev
+
+      - name: 归档许可清单
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: third-party-licenses
+          path: backend/target/generated-sources/license/THIRD-PARTY.txt
+          if-no-files-found: ignore
+          retention-days: 30

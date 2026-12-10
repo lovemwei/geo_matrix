@@ -58,6 +58,14 @@ geo:
   media:
     max-image-bytes: ${GEO_MEDIA_MAX_IMAGE_BYTES:15728640}
     max-video-bytes: ${GEO_MEDIA_MAX_VIDEO_BYTES:209715200}
+    # 素材派生队列：Worker 轮询间隔、单批数量、租约、重试次数与退避
+    processing:
+      poll-interval-ms: ${GEO_MEDIA_PROCESSING_POLL_INTERVAL_MS:2000}
+      initial-delay-ms: ${GEO_MEDIA_PROCESSING_INITIAL_DELAY_MS:3000}
+      batch-size: ${GEO_MEDIA_PROCESSING_BATCH_SIZE:5}
+      lease-seconds: ${GEO_MEDIA_PROCESSING_LEASE_SECONDS:120}
+      max-attempts: ${GEO_MEDIA_PROCESSING_MAX_ATTEMPTS:3}
+      retry-backoff-seconds: ${GEO_MEDIA_PROCESSING_RETRY_BACKOFF_SECONDS:60}
   model:
     text-provider: ${GEO_TEXT_MODEL_PROVIDER:stub}
     image-provider: ${GEO_IMAGE_MODEL_PROVIDER:stub}

@@ -15,6 +15,7 @@ import cn.itence.geo.channel.ChannelRepository;
 import cn.itence.geo.common.auth.AuthenticatedOperator;
 import cn.itence.geo.creation.CreationRepository;
 import cn.itence.geo.creation.GrainRepository;
+import cn.itence.geo.media.MediaProcessingRepository;
 import cn.itence.geo.project.ProjectAccessGuard;
 import cn.itence.geo.publishing.PreviewRepository;
 
@@ -30,15 +31,18 @@ public class MonitoringQuery {
     private final ChannelEventRepository events;
     private final CreationRepository creations;
     private final GrainRepository grain;
+    private final MediaProcessingRepository mediaJobs;
     private final ProjectAccessGuard guard;
 
     public MonitoringQuery(PreviewRepository items, ChannelRepository channels, ChannelEventRepository events,
-                           CreationRepository creations, GrainRepository grain, ProjectAccessGuard guard) {
+                           CreationRepository creations, GrainRepository grain,
+                           MediaProcessingRepository mediaJobs, ProjectAccessGuard guard) {
         this.items = items;
         this.channels = channels;
         this.events = events;
         this.creations = creations;
         this.grain = grain;
+        this.mediaJobs = mediaJobs;
         this.guard = guard;
     }
 
@@ -50,8 +54,12 @@ public class MonitoringQuery {
     public record CreationMetrics(long jobsTotal, long jobsFailed, long jobsPending, double failureRate) {
     }
 
+    /** 素材处理队列：待处理、处理中、失败数量与最老待处理已等待秒数。 */
+    public record MediaMetrics(long pending, long running, long failed, long oldestPendingSeconds) {
+    }
+
     public record Monitoring(Instant generatedAt, String projectId, PublishMetrics publish,
-                             CreationMetrics creation, Map<String, Long> channelEvents,
+                             CreationMetrics creation, MediaMetrics media, Map<String, Long> channelEvents,
                              Map<String, Long> accounts, Map<String, Long> grain,
                              Map<String, Long> recovery) {
     }
@@ -144,11 +152,13 @@ public class MonitoringQuery {
 
         PublishMetrics publish = publishMetrics(tenantId, now);
         CreationMetrics creation = creationMetrics(tenantId);
+        MediaMetrics media = mediaMetrics(tenantId, now);
         Map<String, Long> channelEvents = events.counts(tenantId);
         Map<String, Long> accounts = accountMetrics(tenantId, project.id());
         Map<String, Long> grainMetrics = grainMetrics(tenantId);
         Map<String, Long> recovery = recoveryMetrics(tenantId);
-        return new Monitoring(now, project.id(), publish, creation, channelEvents, accounts, grainMetrics, recovery);
+        return new Monitoring(now, project.id(), publish, creation, media, channelEvents, accounts,
+                grainMetrics, recovery);
     }
 
     private PublishMetrics publishMetrics(String tenantId, Instant now) {
@@ -178,6 +188,14 @@ public class MonitoringQuery {
         long f = failed == null ? 0 : failed;
         long p = pending == null ? 0 : pending;
         return new CreationMetrics(t, f, p, t == 0 ? 0.0 : Math.round(f * 10000.0 / t) / 10000.0);
+    }
+
+    private MediaMetrics mediaMetrics(String tenantId, Instant now) {
+        Map<String, Long> counts = mediaJobs.countsByStatus(tenantId);
+        Instant oldest = mediaJobs.oldestPending(tenantId).orElse(null);
+        long delay = oldest == null ? 0 : Math.max(0, now.getEpochSecond() - oldest.getEpochSecond());
+        return new MediaMetrics(counts.getOrDefault("PENDING", 0L), counts.getOrDefault("RUNNING", 0L),
+                counts.getOrDefault("FAILED", 0L), delay);
     }
 
     private Map<String, Long> accountMetrics(String tenantId, String projectId) {

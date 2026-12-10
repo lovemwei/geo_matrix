@@ -1,5 +1,73 @@
 # GEO 智推矩阵变更记录
 
+## 2026-12-09 · ST-03 收尾（CI 与分支策略）、素材分页与派生队列
+
+本轮把计划里不依赖平台凭据的待办往前推：ST-03 剩下的 CI 与分支策略落地；素材库补上游标分页；素材派生（缩略图、压缩版、视频封面帧）从上传响应里挪进 Worker 队列，批量重算也只排队。不引入 Docker，不新增第三方依赖。
+
+### 持续集成与分支策略（ST-03）
+
+- 新增 [.github/workflows/ci.yml](../.github/workflows/ci.yml)：三个作业——后端（单元 + 集成，用托管镜像**自带**的 MySQL 8.0 建 `geo_matrix_test`）、前端（`npm ci` + `vue-tsc` + `vite build`）、第三方依赖许可扫描；推到 `main`、对 `main` 的 PR 与手动触发，同一分支旧运行自动取消，失败时归档 surefire 报告与 `THIRD-PARTY.txt`。
+- "不使用 Docker"同样约束流水线：不声明 `services:` 容器，数据库用镜像预装实例；S3 相关用例在 CI 自动跳过（缺 `GEO_S3_*` 即跳过），因此 **CI 绿灯不等于 S3 用例已过**，发布前仍以本机全绿基线为准。
+- 新增 [`scripts/license-scan.mjs`](../scripts/license-scan.mjs)（无第三方依赖）：后端读 Maven 许可插件生成的 `THIRD-PARTY.txt`（读 effective pom，能继承父 pom 声明），前端读 `package-lock.json`；GPL／AGPL／SSPL／CPAL／OSL／EUPL／RPL／APSL／Commons Clause 判失败；带 Classpath／Universal FOSS 例外的 GPL 与 LGPL／MPL／EPL／CDDL 单列放行；未识别许可只提示不失败，避免元数据缺失卡住流水线。
+- 新增 [.github/pull_request_template.md](../.github/pull_request_template.md)：验证凭证、风险回滚、Docker 与许可检查项。
+- 新增 [分支策略与持续集成](./分支策略与持续集成.md)：分支模型与 `main` 保护规则、提交与发布标签、三个作业的口径、许可处置决定（MySQL 驱动 GPLv2+FOSS 例外、logback 双许可、jcodec 未声明）、本地等价命令与常见失败排查。
+
+### 素材列表游标分页
+
+- `GET /api/v1/media-assets` 新增 `beforeId` 与 `limit`：按 `(created_at, id)` 倒序 keyset 翻页，`limit` 夹在 1～200（默认 200）；游标必须是本项目素材，否则 400 "分页游标无效"；不返回总数，列表取满即用最后一条的 `id` 继续翻页。
+- V19 迁移 `idx_media_asset_page (tenant_id, project_id, created_at, id)`：不分状态翻页命中的索引不再缺 `id` 而退化成文件排序；只加二级索引，不改表结构。
+- `MediaRepository` 保留五参重载给组稿等内部场景（整组素材不分页），接口侧仍受上限约束。
+- 管理端素材库改游标翻页：每页 50、多取一条判断是否还有下一页、切项目或改筛选回到第一页。
+
+### 素材派生移入 Worker（V20）
+
+- 新增 V20 `media_processing_job`：任务带租约、尝试次数、可认领时间与失败原因；`active_key` 生成列加唯一索引，保证同一素材同时只有一个未完成任务，重复提交复用已有任务。
+- 上传完成只做对象校验与 `READY` 置位，随后排一个 `DERIVE` 任务；`POST /media-assets/{id}/variants` 与批量接口排 `REGENERATE`。排队时给派生行写 `PENDING` 占位，已有可用派生保留，重算期间旧图继续可读。
+- 新增 `MediaDerivation`（派生唯一实现：图片两档、视频封面帧）与 `MediaProcessingProcessor`；`MediaProcessingWorker` 只在 `worker` profile 轮询，`FOR UPDATE SKIP LOCKED` 认领、租约过期收回重排、失败线性退避，超过次数上限置 `FAILED` 且可再次提交。
+- 配置新增 `GEO_MEDIA_PROCESSING_*`（轮询 2000ms、单批 5、租约 120s、重试 3 次、退避 60s）；`/api/v1/monitoring` 增加 `media` 指标（待处理、处理中、失败与最老待处理延迟）。
+- 管理端：上传提示改为"派生处理中"，预览弹窗对未完成派生显示"生成中…"，单条与批量重算提示改为"已提交重算任务"；视频封面未就绪时缩略图接口返回"封面帧生成中，请稍后重试"。
+
+### 素材批量重算派生（排队口径）
+
+- `POST /api/v1/media-assets/variants/regenerate`：单次 1～100 个素材，逐条隔离失败。未入库或非图片视频计入 `skipped`；不存在或不属于该项目计入 `failures`；返回 `requested/queued/skipped/failures`，写 `media.variant.batch_queued` 审计。
+- 管理端素材表加多选（只有 READY 的图片与视频可勾选）与"批量重算派生（N）"按钮，结果按排队／跳过／失败提示，失败附首条原因。
+
+### 模板制图（P3，V21）
+
+- 新增 V21 `image_template` 与 `image_template_version`：模板保存画布尺寸与状态，布局按 `revision` 追加不可变快照，渲染按版本取参数。
+- 新增 `graphics` 模块：[TemplateLayout](../backend/src/main/java/cn/itence/geo/graphics/TemplateLayout.java) 校验背景色与 1～6 个文本槽位（相对坐标、字号、颜色、对齐、字重、最大行数与行距，越界统一 400）；[TemplateRenderer](../backend/src/main/java/cn/itence/geo/graphics/TemplateRenderer.java) 用 Java2D 绘制，按字符换行、超行截断；[ImageTemplateService](../backend/src/main/java/cn/itence/geo/graphics/ImageTemplateService.java) 负责建模板、改布局、归档与渲染。
+- 接口：`GET|POST /api/v1/image-templates`、`GET|PATCH /api/v1/image-templates/{id}`、`GET .../{id}/versions`、`POST .../{id}/render`（`titles` 每标题一张 ≤20，或 `count` 同文案 1～10 张，可指定输出分组）。
+- 渲染产物以来源 `TEMPLATE` 入素材库（`MediaRepository.insertGeneratedAsset`），并自动排队派生；字体用 JDK 逻辑字体 SansSerif，不内嵌商用字体，渲染不调用模型、不计算粒。
+- 管理端新增[模板制图页](../frontend/src/views/TemplateImageView.vue)：模板列表、新建/编辑（槽位逐项可调）、单张或按标题批量渲染、结果缩略图；菜单入口从规划占位改为真实页面。
+
+### 审核修复（未提交改动复核）
+
+- 队列状态写入加"认领次数"守卫：`complete`/`fail` 只在 `status = 'RUNNING' AND attempts = 本次认领值` 时生效。此前租约过期被其他 Worker 重新认领后，旧 Worker 的完成或失败写入会覆盖新一次尝试的结果（可能把 READY 改成 FAILED）。
+- 模板改名撞已有名称返回 409（此前唯一键异常直接 500）；模板列表的状态取值非法时返回 400。
+- 渲染时描述与品牌名允许留空（只有标题也能出图）；布局里的数字字段传字符串等非法类型时返回 400，不再静默取默认值。
+- 视频封面解析失败时缩略图接口返回"封面帧生成失败：原因"，与"生成中"区分，避免一直提示重试。
+- 管理端：编辑模板时画布尺寸不可改（此前可改但保存不生效）、切换模板清空上次渲染结果、单选框改用 `value`、颜色清空时回落默认色、页面文案错字修正。
+- `.gitignore` 里遗留的 `.github/` 规则已移除——它会连 CI 工作流一起排除在提交之外。
+- 修复后复跑：`Tests run: 195, Failures: 0, Errors: 0, Skipped: 0`；前端 `npm run build` 通过；新增断言覆盖归档语义、模板改名 409、只标题渲染、封面失败提示、布局数字类型校验、文件名筛选、续租守卫与像素预算。
+
+#### 风险项修复（同日第二轮）
+
+- 队列续租：新增 `extendLease`，处理每个任务前按本次认领续一次租；批量认领时后面的任务不会因排队超过租约而被重复派发（写状态已有认领次数守卫，本轮补续租与"旧尝试不能续租"的用例）。
+- 渲染资源上限：单次渲染像素总量不超过 2400 万（20 张 1080² 约 2300 万，2048² 只能少量出），超限返回 400；服务内用 2 个渲染槽位限并发，忙时返回 409"渲染任务较多"。
+- 渲染客户端：超时放宽到 180 秒并带 `Idempotency-Key`，避免默认 20 秒超时后重试造成重复入库。
+- 素材选择不再隐性截断：`GET /api/v1/media-assets` 新增 `name` 文件名包含筛选（`LOCATE` 不解释通配符，最长 64 字符）；稿件编辑器的素材选择器改为远程搜索（每次 100 条、结果与已加载项合并），素材库列表加防抖搜索框，不再依赖"一次拉 200 条"。
+- 许可扫描：CI 的前端扫描加 `--include-dev`，基线更新为 123 项（含开发依赖）全部放行。
+- 新增断言：文件名筛选与超长关键字、续租守卫、像素预算。
+
+### 验证
+
+- `mvn -o test`（本机 MySQL 8.0.35 `127.0.0.1:3307` + s3proxy `127.0.0.1:19000`）：`Tests run: 195, Failures: 0, Errors: 0, Skipped: 0`；Flyway V20→V21 无警告。
+- 新增单元 6 项（布局校验、渲染尺寸/背景/换行截断）；新增集成 5 项（队列口径 3、模板制图 2）；派生与批量用例改为排队口径。
+- 前端 `npm run build`（含 `vue-tsc --noEmit`）通过。
+- 无头 Chrome 走查（独立库）：素材库 55 个素材分 50+5 两页、批量重算排队；异步派生"生成中…→ Worker → 规格显示"；模板制图新建模板 → 单张渲染 → 按标题批量 3 张，缩略图正常，零运行时错误。
+- 许可扫描基线：后端 96 项（放行 87、例外/弱传染 7、未识别 2、违规 0），前端 123 项（含开发依赖）全部放行。
+- 遗留：CI 的远端保护规则需要在 GitHub 仓库设置里勾选，首次流水线运行结果待回填；真实渠道实发与终端客户端仍待平台材料；智能制图、智能体、私信与混剪仍为规划占位。
+
 ## 2026-12-08 · 审核修复：终端执行与原生定时的异常路径
 
 对未提交改动的审核结论逐条落地。修的是"异常路径丢数据 / 丢口径"，不改变正常链路的行为。

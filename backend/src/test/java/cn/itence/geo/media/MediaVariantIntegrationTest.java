@@ -64,6 +64,9 @@ class MediaVariantIntegrationTest {
     @Autowired
     ObjectMapper objectMapper;
 
+    @Autowired
+    MediaProcessingProcessor processor;
+
     private String token;
     private String projectId;
 
@@ -80,9 +83,17 @@ class MediaVariantIntegrationTest {
     }
 
     @Test
-    void completingImageUploadGeneratesVariantsAndThumbnail() throws Exception {
+    void completingImageUploadQueuesVariantsAndWorkerCompletesThem() throws Exception {
         byte[] png = png(900, 600);
         String assetId = upload("cover.png", "image/png", png);
+
+        // 入库只排队：派生行先占位为 PENDING，由 Worker 处理
+        JsonNode queued = get("/api/v1/media-assets/" + assetId + "/variants", token).getBody();
+        assertThat(queued).hasSize(2);
+        for (JsonNode variant : queued) {
+            assertThat(variant.get("status").asText()).isEqualTo("PENDING");
+        }
+        assertThat(processor.processOnce(10)).isEqualTo(1);
 
         JsonNode variants = get("/api/v1/media-assets/" + assetId + "/variants", token).getBody();
         assertThat(variants).hasSize(2);
@@ -105,24 +116,60 @@ class MediaVariantIntegrationTest {
         JsonNode original = get("/api/v1/media-assets/" + assetId + "/download", token).getBody();
         assertThat(original.get("url").asText()).contains("cover.png");
 
-        JsonNode regenerated = post("/api/v1/media-assets/" + assetId + "/variants", token, Map.of()).getBody();
-        assertThat(regenerated).hasSize(2);
+        // 重算同样只排队，处理完仍是两条派生
+        JsonNode requeued = post("/api/v1/media-assets/" + assetId + "/variants", token, Map.of()).getBody();
+        assertThat(requeued).hasSize(2);
+        assertThat(processor.processOnce(10)).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM media_variant WHERE asset_id = ?", Integer.class,
                 assetId)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM media_processing_job WHERE asset_id = ? AND status = 'READY'",
+                Integer.class, assetId)).isEqualTo(2);
     }
 
     @Test
     void unparseableVideoRecordsFailedCoverAndCanRetry() {
         String assetId = upload("clip.mp4", "video/mp4", new byte[]{0, 0, 0, 24, 'f', 't', 'y', 'p'});
+        assertThat(processor.processOnce(10)).isEqualTo(1);
+
         JsonNode variants = get("/api/v1/media-assets/" + assetId + "/variants", token).getBody();
         assertThat(variants).hasSize(1);
         assertThat(variants.get(0).get("kind").asText()).isEqualTo("THUMBNAIL");
         assertThat(variants.get(0).get("status").asText()).isEqualTo("FAILED");
         assertThat(variants.get(0).get("error").asText()).contains("MP4");
 
+        // 封面解析失败时缩略图接口给失败原因，而不是"生成中"
+        ResponseEntity<byte[]> cover = rest.exchange("/api/v1/media-assets/" + assetId + "/thumbnail",
+                HttpMethod.GET, new HttpEntity<>(headers(token)), byte[].class);
+        assertThat(cover.getStatusCode().value()).isEqualTo(400);
+
+        // 失败后可以再次排队重算，解析不了仍然记失败
         ResponseEntity<JsonNode> retried = post("/api/v1/media-assets/" + assetId + "/variants", token, Map.of());
         assertThat(retried.getStatusCode().value()).isEqualTo(200);
+        assertThat(processor.processOnce(10)).isEqualTo(1);
         assertThat(retried.getBody().get(0).get("status").asText()).isEqualTo("FAILED");
+        assertThat(get("/api/v1/media-assets/" + assetId + "/variants", token).getBody().get(0)
+                .get("status").asText()).isEqualTo("FAILED");
+    }
+
+    @Test
+    void batchRegenerateQueuesEachAssetIndependently() {
+        String image = upload("batch-a.png", "image/png", png(640, 480));
+        String brokenVideo = upload("batch-b.mp4", "video/mp4", new byte[]{0, 0, 0, 24, 'f', 't', 'y', 'p'});
+        assertThat(processor.processOnce(10)).isEqualTo(2);
+
+        JsonNode result = post("/api/v1/media-assets/variants/regenerate", token, Map.of(
+                "projectId", projectId,
+                "assetIds", List.of(image, brokenVideo, "00000000-0000-4000-8000-000000000000"))).getBody();
+        assertThat(result.get("requested").asInt()).isEqualTo(3);
+        assertThat(result.get("queued").asInt()).isEqualTo(2);
+        assertThat(result.get("skipped").asInt()).isZero();
+        assertThat(result.get("failures")).hasSize(1);
+        assertThat(result.get("failures").get(0).get("message").asText()).contains("不属于该项目");
+
+        assertThat(processor.processOnce(10)).isEqualTo(2);
+        JsonNode variants = get("/api/v1/media-assets/" + image + "/variants", token).getBody();
+        assertThat(find(variants, "THUMBNAIL").get("status").asText()).isEqualTo("READY");
+        assertThat(find(variants, "COMPRESSED").get("status").asText()).isEqualTo("READY");
     }
 
     @Test

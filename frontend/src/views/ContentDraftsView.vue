@@ -59,6 +59,7 @@ const loading = ref(false)
 const saving = ref(false)
 const drafts = ref<Draft[]>([])
 const media = ref<MediaAsset[]>([])
+const mediaLoading = ref(false)
 const statusFilter = ref('')
 const editorVisible = ref(false)
 const editing = ref<Draft | null>(null)
@@ -110,12 +111,8 @@ async function refresh() {
   try {
     const query = new URLSearchParams({ projectId: currentProject.value.id })
     if (statusFilter.value) query.set('status', statusFilter.value)
-    const [draftRows, mediaRows] = await Promise.all([
-      request<Draft[]>(`/content-drafts?${query.toString()}`, { token: session.token }),
-      request<MediaAsset[]>(`/media-assets?projectId=${currentProject.value.id}&status=READY`, { token: session.token }),
-    ])
-    drafts.value = draftRows
-    media.value = mediaRows
+    drafts.value = await request<Draft[]>(`/content-drafts?${query.toString()}`, { token: session.token })
+    void loadMedia()
   } catch (error) {
     ElMessage.error(errorMessage(error))
   } finally {
@@ -125,6 +122,32 @@ async function refresh() {
 
 watch([currentProject, statusFilter], refresh)
 
+/**
+ * 素材选择器按文件名远程搜索：素材库可能有上千条，不能一次全量拉。
+ * 结果与已加载项合并，避免已选素材的显示名丢失。
+ */
+async function loadMedia(keyword = '') {
+  if (!currentProject.value) {
+    media.value = []
+    return
+  }
+  mediaLoading.value = true
+  try {
+    const params = new URLSearchParams({
+      projectId: currentProject.value.id, status: 'READY', limit: '100',
+    })
+    if (keyword.trim()) params.set('name', keyword.trim())
+    const rows = await request<MediaAsset[]>(`/media-assets?${params.toString()}`, { token: session.token })
+    const merged = new Map(media.value.map((item) => [item.id, item]))
+    rows.forEach((row) => merged.set(row.id, row))
+    media.value = [...merged.values()]
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+  } finally {
+    mediaLoading.value = false
+  }
+}
+
 function openCreate() {
   editing.value = null
   form.title = ''
@@ -133,6 +156,7 @@ function openCreate() {
   form.mediaIds = []
   form.promotionArea = ''
   editorVisible.value = true
+  void loadMedia()
 }
 
 function openEdit(draft: Draft) {
@@ -144,6 +168,7 @@ function openEdit(draft: Draft) {
   form.mediaIds = [...(latest?.mediaIds ?? [])]
   form.promotionArea = latest?.promotionArea ?? ''
   editorVisible.value = true
+  void loadMedia()
 }
 
 function payload() {
@@ -331,8 +356,9 @@ onMounted(refresh)
         <el-input v-model="form.description" type="textarea" :rows="8" maxlength="4000" show-word-limit />
       </el-form-item>
       <el-form-item label="图片">
-        <el-select v-model="form.mediaIds" multiple filterable collapse-tags style="width: 100%"
-                   placeholder="从已入库的素材里选（最多 18 张）">
+        <el-select v-model="form.mediaIds" multiple filterable remote reserve-keyword collapse-tags
+                   :remote-method="loadMedia" :loading="mediaLoading" style="width: 100%"
+                   placeholder="从已入库的素材里选（输入文件名搜索，最多 18 张）">
           <el-option v-for="asset in media" :key="asset.id" :label="asset.originalName" :value="asset.id" />
         </el-select>
       </el-form-item>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'MediaView' })
 
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Upload } from '@element-plus/icons-vue'
 import { ApiError, request } from '../api/http'
@@ -47,12 +47,18 @@ const assets = ref<Asset[]>([])
 const groups = ref<MediaGroup[]>([])
 const statusFilter = ref('')
 const groupFilter = ref('')
+const nameFilter = ref('')
 const fileInput = ref<HTMLInputElement>()
 const groupDialogVisible = ref(false)
 const groupName = ref('')
 const assignDialogVisible = ref(false)
 const assigning = ref<Asset | null>(null)
 const assignGroupId = ref('')
+const pageSize = 50
+const pageStarts = ref([''])
+const hasNextPage = ref(false)
+const selectedAssets = ref<Asset[]>([])
+const regenerating = ref(false)
 
 interface VariantInfo {
   kind: string
@@ -87,22 +93,29 @@ function sizeText(bytes: number): string {
   return `${bytes} B`
 }
 
+/** 游标翻页：多取一条判断是否还有下一页，游标是上一页最后一条的 id。 */
 async function refresh() {
   if (!currentProject.value) {
     assets.value = []
     groups.value = []
+    hasNextPage.value = false
     return
   }
   loading.value = true
   try {
-    const params = new URLSearchParams({ projectId: currentProject.value.id })
+    const params = new URLSearchParams({ projectId: currentProject.value.id, limit: String(pageSize + 1) })
     if (statusFilter.value) params.set('status', statusFilter.value)
     if (groupFilter.value) params.set('groupId', groupFilter.value)
-    const [assetList, groupList] = await Promise.all([
+    if (nameFilter.value.trim()) params.set('name', nameFilter.value.trim())
+    const cursor = pageStarts.value.at(-1)
+    if (cursor) params.set('beforeId', cursor)
+    const [page, groupList] = await Promise.all([
       request<Asset[]>(`/media-assets?${params.toString()}`, { token: session.token }),
       request<MediaGroup[]>(`/media-groups?projectId=${currentProject.value.id}`, { token: session.token }),
     ])
-    assets.value = assetList
+    assets.value = page.slice(0, pageSize)
+    hasNextPage.value = page.length > pageSize
+    selectedAssets.value = []
     groups.value = groupList
   } catch (error) {
     ElMessage.error(errorMessage(error))
@@ -111,8 +124,41 @@ async function refresh() {
   }
 }
 
-watch(currentProject, refresh)
-watch([statusFilter, groupFilter], refresh)
+function changePage(next: boolean) {
+  if (loading.value) return
+  if (next) {
+    const cursor = assets.value.at(-1)?.id
+    if (!cursor || !hasNextPage.value) return
+    pageStarts.value.push(cursor)
+  } else if (pageStarts.value.length > 1) {
+    pageStarts.value.pop()
+  } else {
+    return
+  }
+  void refresh()
+}
+
+function resetAndRefresh() {
+  pageStarts.value = ['']
+  void refresh()
+}
+
+watch(currentProject, () => {
+  pageStarts.value = ['']
+  selectedAssets.value = []
+  void refresh()
+})
+watch([statusFilter, groupFilter], resetAndRefresh)
+
+// 文件名搜索防抖，避免每敲一个字都翻页请求
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+watch(nameFilter, () => {
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    pageStarts.value = ['']
+    void refresh()
+  }, 300)
+})
 
 function pickFile() {
   fileInput.value?.click()
@@ -164,7 +210,9 @@ async function onFileChange(event: Event) {
         throw new ApiError(response.status, body?.code ?? 'UPLOAD_FAILED', body?.message ?? '上传失败')
       }
     }
-    ElMessage.success('素材已入库')
+    ElMessage.success('素材已入库，派生处理中（缩略图稍后可预览）')
+    // 新素材按创建时间排在第一页，传完回到第一页避免看不到
+    pageStarts.value = ['']
     await refresh()
   } catch (error) {
     ElMessage.error(errorMessage(error))
@@ -247,10 +295,10 @@ async function download(asset: Asset) {
 
 async function regenerate(asset: Asset) {
   try {
-    const variants = await request<VariantInfo[]>(`/media-assets/${asset.id}/variants`, {
+    await request<VariantInfo[]>(`/media-assets/${asset.id}/variants`, {
       method: 'POST', token: session.token, body: {},
     })
-    ElMessage.success(`已生成 ${variants.filter((item) => item.status === 'READY').length} 个派生版本`)
+    ElMessage.success('已提交重算任务，处理完成后刷新查看')
   } catch (error) {
     ElMessage.error(errorMessage(error))
   }
@@ -295,7 +343,48 @@ function groupName_(groupId: string | null): string {
   return groups.value.find((group) => group.id === groupId)?.name ?? '未分组'
 }
 
+interface BatchRegenerateResult {
+  requested: number
+  queued: number
+  skipped: number
+  failures: { assetId: string; message: string }[]
+}
+
+/** 只有已入库的图片与视频能重算派生，其余行不可勾选。 */
+function isRegenerable(asset: Asset): boolean {
+  const previewable = asset.contentType.startsWith('image/') || asset.contentType.startsWith('video/')
+  return asset.status === 'READY' && previewable
+}
+
+function onSelectionChange(rows: Asset[]) {
+  selectedAssets.value = rows
+}
+
+async function regenerateSelected() {
+  if (!currentProject.value || selectedAssets.value.length === 0) return
+  regenerating.value = true
+  try {
+    const result = await request<BatchRegenerateResult>('/media-assets/variants/regenerate', {
+      method: 'POST',
+      token: session.token,
+      body: { projectId: currentProject.value.id, assetIds: selectedAssets.value.map((asset) => asset.id) },
+    })
+    const summary = `已提交 ${result.queued} 个重算任务，跳过 ${result.skipped}`
+    if (result.failures.length > 0) {
+      ElMessage.warning(`${summary}，失败 ${result.failures.length}（${result.failures[0].message}）`)
+    } else {
+      ElMessage.success(`${summary}，处理完成后刷新查看`)
+    }
+    await refresh()
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+  } finally {
+    regenerating.value = false
+  }
+}
+
 onMounted(refresh)
+onBeforeUnmount(() => clearTimeout(searchTimer))
 </script>
 
 <template>
@@ -307,6 +396,9 @@ onMounted(refresh)
     <div class="page-actions">
       <el-button :loading="loading" @click="refresh">刷新</el-button>
       <el-button :disabled="!currentProject" @click="groupDialogVisible = true">新建分组</el-button>
+      <el-button :loading="regenerating" :disabled="selectedAssets.length === 0" @click="regenerateSelected">
+        批量重算派生{{ selectedAssets.length ? `（${selectedAssets.length}）` : '' }}
+      </el-button>
       <el-button type="primary" :icon="Upload" :loading="uploading" :disabled="!canUpload" @click="pickFile">
         上传素材
       </el-button>
@@ -331,8 +423,10 @@ onMounted(refresh)
         <el-option label="全部分组" value="" />
         <el-option v-for="group in groups" :key="group.id" :label="group.name" :value="group.id" />
       </el-select>
+      <el-input v-model="nameFilter" size="small" style="width: 180px" placeholder="按文件名搜索" clearable />
     </div>
-    <el-table :data="assets" v-loading="loading" stripe empty-text="还没有素材">
+    <el-table :data="assets" v-loading="loading" stripe empty-text="还没有素材" @selection-change="onSelectionChange">
+      <el-table-column type="selection" width="46" :selectable="isRegenerable" />
       <el-table-column label="素材" min-width="240">
         <template #default="{ row }">
           <div class="cell-title">{{ row.originalName }}</div>
@@ -365,6 +459,11 @@ onMounted(refresh)
         </template>
       </el-table-column>
     </el-table>
+    <div v-if="hasNextPage || pageStarts.length > 1" class="media-pagination">
+      <el-button size="small" :disabled="loading || pageStarts.length === 1" @click="changePage(false)">上一页</el-button>
+      <span>第 {{ pageStarts.length }} 页</span>
+      <el-button size="small" :disabled="loading || !hasNextPage" @click="changePage(true)">下一页</el-button>
+    </div>
   </section>
 
   <el-dialog v-model="groupDialogVisible" title="新建素材分组" width="420px">
@@ -396,8 +495,21 @@ onMounted(refresh)
         <span class="cell-sub" v-if="variant.status === 'READY'">
           {{ variant.width }}×{{ variant.height }} · {{ Math.round((variant.sizeBytes ?? 0) / 1024) }} KB
         </span>
+        <span class="cell-sub" v-else-if="variant.status === 'PENDING'">生成中…</span>
         <span class="cell-sub" v-else>生成失败：{{ variant.error || '未知原因' }}</span>
       </div>
     </div>
   </el-dialog>
 </template>
+
+<style scoped>
+.media-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 8px 4px 6px;
+  font-size: 13px;
+  color: #5c6c65;
+}
+</style>

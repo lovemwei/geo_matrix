@@ -98,11 +98,7 @@ export const menuTree: MenuNode[] = [
         bullets: ['从标题分类与知识库派生标题及 GEO 短文', '支持编辑、试看与批量归档'],
         next: '需先有标题分类（GEO/SEO 优化）。',
       }),
-      roadmapLeaf('template-image', '模板制图', {
-        phase: 'P3',
-        bullets: ['固定字体、画布与版本化布局，预览与成品使用同一渲染参数'],
-        next: '字体商用授权与布局版本化通过后再立项。',
-      }),
+      { key: 'template-image', title: '模板制图', to: { path: '/templates' } },
     ],
   },
   {

@@ -32,6 +32,9 @@ public final class DbCleaner {
         jdbc.update("DELETE FROM creation_request");
         jdbc.update("DELETE FROM text_resource");
         jdbc.update("DELETE FROM resource_group");
+        jdbc.update("DELETE FROM media_processing_job");
+        jdbc.update("DELETE FROM image_template_version");
+        jdbc.update("DELETE FROM image_template");
         jdbc.update("DELETE FROM media_variant");
         jdbc.update("DELETE FROM media_asset");
         jdbc.update("DELETE FROM media_group");
