@@ -50,7 +50,8 @@ public class VideoMixPersistence {
         // 视频派生会抽封面帧，素材库与成片页都靠它显示预览
         mediaService.queueDerivation(asset, task.createdBy(), "DERIVE");
         long cost = prices.priceOf("MIX");
-        grain.settle(task.tenantId(), "mix:" + task.id() + ":settle:" + attempt, cost, task.id());
+        grain.settle(task.tenantId(), "mix:" + task.id() + ":settle:" + attempt, cost,
+                "video_mix_task", task.id());
         tasks.complete(task.id(), "SUCCEEDED", assetId, task.settledGrain() + cost, null);
         audit.record(new AuditRecorder.AuditEntry(task.tenantId(), task.createdBy(), "video.mix.finished",
                 "video_mix_task", task.id(), null, Map.of("assetId", assetId, "durationMs", composed.durationMs(),
@@ -61,7 +62,8 @@ public class VideoMixPersistence {
     @Transactional
     public void finishExisting(VideoMixTask task, String assetId, int attempt) {
         long cost = prices.priceOf("MIX");
-        grain.settle(task.tenantId(), "mix:" + task.id() + ":settle:" + attempt, cost, task.id());
+        grain.settle(task.tenantId(), "mix:" + task.id() + ":settle:" + attempt, cost,
+                "video_mix_task", task.id());
         tasks.complete(task.id(), "SUCCEEDED", assetId, task.settledGrain() + cost, null);
         audit.record(new AuditRecorder.AuditEntry(task.tenantId(), task.createdBy(), "video.mix.recovered",
                 "video_mix_task", task.id(), null, Map.of("assetId", assetId, "attempt", attempt)));
@@ -70,7 +72,8 @@ public class VideoMixPersistence {
     @Transactional
     public void fail(VideoMixTask task, int attempt, String message) {
         long cost = prices.priceOf("MIX");
-        grain.release(task.tenantId(), "mix:" + task.id() + ":release:" + attempt, cost, task.id());
+        grain.release(task.tenantId(), "mix:" + task.id() + ":release:" + attempt, cost,
+                "video_mix_task", task.id());
         String error = message == null || message.isBlank() ? "未知错误" : message;
         tasks.complete(task.id(), "FAILED", task.outputAssetId(), task.settledGrain(), error);
         audit.record(new AuditRecorder.AuditEntry(task.tenantId(), task.createdBy(), "video.mix.failed",

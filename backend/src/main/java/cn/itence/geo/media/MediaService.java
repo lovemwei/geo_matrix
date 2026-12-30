@@ -4,6 +4,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -401,6 +403,20 @@ public class MediaService {
                     "单次打包总量需不超过 " + (MAX_BATCH_DOWNLOAD_BYTES / 1024 / 1024) + "MB，请分次下载");
         }
         return new BatchPackage("media-batch-" + LocalDateTime.now().format(ZIP_STAMP) + ".zip", assets, totalBytes);
+    }
+
+    /** 先把 ZIP 完整写到临时文件再返回路径：存储读取失败时在响应提交前抛错，不会回出半截损坏包。 */
+    public Path buildBatchFile(BatchPackage bundle) throws IOException {
+        Path temp = Files.createTempFile("geo-media-batch-", ".zip");
+        try {
+            try (OutputStream output = Files.newOutputStream(temp)) {
+                writeBatch(bundle, output);
+            }
+            return temp;
+        } catch (IOException | RuntimeException ex) {
+            Files.deleteIfExists(temp);
+            throw ex;
+        }
     }
 
     /** 把清单写成 ZIP：按选择顺序编号，原名保留为可读后缀。 */

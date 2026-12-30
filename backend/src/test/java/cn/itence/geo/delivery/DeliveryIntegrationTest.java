@@ -61,6 +61,9 @@ class DeliveryIntegrationTest {
     @Autowired
     AutoReplyProcessor processor;
 
+    @Autowired
+    DeliveryRepository repository;
+
     private String token;
     private String projectId;
     private String otherProjectId;
@@ -153,6 +156,17 @@ class DeliveryIntegrationTest {
             }
         }
         assertThat(outs).isGreaterThanOrEqualTo(1);
+    }
+
+    @Test
+    void pendingAutoReplyCanBeScopedToTenant() {
+        post("/api/v1/channel-messages/sync", token, Map.of("projectId", projectId, "accountId", accountId));
+        String tenantId = jdbc.queryForObject("SELECT tenant_id FROM client_project WHERE id = ?",
+                String.class, projectId);
+        int all = repository.pendingAutoReply(20, null).size();
+        assertThat(all).isGreaterThanOrEqualTo(2);
+        assertThat(repository.pendingAutoReply(20, tenantId)).hasSize(all);
+        assertThat(repository.pendingAutoReply(20, "00000000-0000-0000-0000-000000000000")).isEmpty();
     }
 
     @Test

@@ -116,6 +116,8 @@ geo:
     auto-reply:
       poll-interval-ms: ${GEO_DELIVERY_AUTO_REPLY_POLL_INTERVAL_MS:5000}
       initial-delay-ms: ${GEO_DELIVERY_AUTO_REPLY_INITIAL_DELAY_MS:8000}
+      # 可选租户分片：留空扫描全部租户；多租户部署可为每个租户起一个 Worker 并各自设置本项
+      tenant-id: ${GEO_DELIVERY_AUTO_REPLY_TENANT_ID:}
   smart-image:
     # 智能制图队列：一批含多次模型与渲染调用，轮询更慢、租约更长
     poll-interval-ms: ${GEO_SMART_IMAGE_POLL_INTERVAL_MS:3000}

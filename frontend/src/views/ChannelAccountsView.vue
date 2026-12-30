@@ -1,7 +1,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ChannelAccountsView' })
 
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ApiError, request } from '../api/http'
 import { completeAuthorization, startAuthorization, type ChannelAccount as Account } from '../api/channel'
@@ -86,6 +86,9 @@ function formatExpiry(value: string | null): string {
 
 /** 授权到期提醒窗口：与监控通知接口的默认 authWarningDays 保持一致。 */
 const EXPIRY_WARNING_DAYS = 7
+/** 页面停留时每分钟刷新一次当前时间，剩余天数跨天不会停在旧值。 */
+const now = ref(Date.now())
+let clockTimer: ReturnType<typeof setInterval> | undefined
 
 interface ExpiryAlert {
   account: Account
@@ -98,7 +101,7 @@ interface ExpiryAlert {
  * 口径与 GET /monitoring/notifications 的账号提醒一致。
  */
 const expiryAlerts = computed<ExpiryAlert[]>(() => {
-  const now = Date.now()
+  const current = now.value
   const alerts: ExpiryAlert[] = []
   for (const account of accounts.value) {
     if (account.authStatus === 'REVOKED') {
@@ -112,7 +115,7 @@ const expiryAlerts = computed<ExpiryAlert[]>(() => {
     if (!account.authExpiresAt) continue
     const expiresAt = new Date(account.authExpiresAt).getTime()
     if (Number.isNaN(expiresAt)) continue
-    const days = Math.ceil((expiresAt - now) / 86_400_000)
+    const days = Math.ceil((expiresAt - current) / 86_400_000)
     if (days < 0) {
       alerts.push({ account, level: 'expired', days })
     } else if (days <= EXPIRY_WARNING_DAYS) {
@@ -138,7 +141,7 @@ function remainingHint(account: Account): string {
   if (!account.authExpiresAt) return ''
   const expiresAt = new Date(account.authExpiresAt).getTime()
   if (Number.isNaN(expiresAt)) return ''
-  const days = Math.ceil((expiresAt - Date.now()) / 86_400_000)
+  const days = Math.ceil((expiresAt - now.value) / 86_400_000)
   if (days < 0) return '已过期'
   if (days === 0) return '今天到期'
   return `剩 ${days} 天`
@@ -148,7 +151,7 @@ function remainingType(account: Account): 'danger' | 'warning' | 'info' {
   if (!account.authExpiresAt) return 'info'
   const expiresAt = new Date(account.authExpiresAt).getTime()
   if (Number.isNaN(expiresAt)) return 'info'
-  const days = Math.ceil((expiresAt - Date.now()) / 86_400_000)
+  const days = Math.ceil((expiresAt - now.value) / 86_400_000)
   if (days < 0) return 'danger'
   return days <= EXPIRY_WARNING_DAYS ? 'warning' : 'info'
 }
@@ -388,7 +391,15 @@ function groupNameOf(accountId: string): string {
   return group ? group.name : '未分组'
 }
 
-onMounted(refresh)
+onMounted(() => {
+  refresh()
+  clockTimer = setInterval(() => {
+    now.value = Date.now()
+  }, 60_000)
+})
+onBeforeUnmount(() => {
+  if (clockTimer) clearInterval(clockTimer)
+})
 </script>
 
 <template>

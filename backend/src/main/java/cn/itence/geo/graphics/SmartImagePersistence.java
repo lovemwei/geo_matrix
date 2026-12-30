@@ -68,8 +68,9 @@ public class SmartImagePersistence {
     private void settleAttempt(SmartImageTask task, int preCount, int addedTexts, int attempt) {
         long unit = prices.priceOf("DESCRIPTION");
         String key = "sit:" + task.id();
-        grain.settle(task.tenantId(), key + ":settle:" + attempt, (long) addedTexts * unit, task.id());
+        grain.settle(task.tenantId(), key + ":settle:" + attempt, (long) addedTexts * unit,
+                "smart_image_task", task.id());
         grain.release(task.tenantId(), key + ":release:" + attempt, (long) (preCount - addedTexts) * unit,
-                task.id());
+                "smart_image_task", task.id());
     }
 }

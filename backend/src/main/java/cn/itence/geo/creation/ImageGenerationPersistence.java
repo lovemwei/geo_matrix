@@ -58,9 +58,10 @@ public class ImageGenerationPersistence {
         }
         long unit = prices.priceOf("IMAGE");
         String key = "igen:" + generation.id();
-        grain.settle(job.tenantId(), key + ":settle:" + attemptNo, (long) saved.size() * unit, job.id());
+        grain.settle(job.tenantId(), key + ":settle:" + attemptNo, (long) saved.size() * unit,
+                "image_generation", job.id());
         grain.release(job.tenantId(), key + ":release:" + attemptNo,
-                (long) (preCount - saved.size()) * unit, job.id());
+                (long) (preCount - saved.size()) * unit, "image_generation", job.id());
         int total = existingCount + saved.size();
         boolean complete = total >= job.requestedCount();
         generations.completeJob(job.id(), total, complete ? "SUCCEEDED" : "FAILED",
@@ -78,7 +79,7 @@ public class ImageGenerationPersistence {
     public void fail(ImageGenerationJob job, ImageGeneration generation, int preCount, String message) {
         long unit = prices.priceOf("IMAGE");
         grain.release(job.tenantId(), "igen:" + generation.id() + ":release:" + job.attempts(),
-                (long) preCount * unit, job.id());
+                (long) preCount * unit, "image_generation", job.id());
         String error = message == null || message.isBlank() ? "未知错误" : message;
         generations.completeJob(job.id(), job.succeededCount(), "FAILED", error);
         generations.updateGeneration(generation.id(), statusOf(job.succeededCount(), job.requestedCount()),

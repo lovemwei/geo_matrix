@@ -104,6 +104,22 @@ class MediaBatchDownloadIntegrationTest {
     }
 
     @Test
+    void returnsErrorInsteadOfBrokenZipWhenStorageReadFailsMidway() {
+        String first = upload("首图.png");
+        String second = upload("配图.png");
+        // 模拟入库记录大小与实际对象不一致：打包第二张时才会暴露
+        jdbc.update("UPDATE media_asset SET size_bytes = size_bytes + 1 WHERE id = ?", second);
+
+        ResponseEntity<byte[]> response = rest.exchange("/api/v1/media-assets/batch-download", HttpMethod.POST,
+                new HttpEntity<>(Map.of("projectId", projectId, "assetIds", List.of(first, second)),
+                        jsonHeaders()), byte[].class);
+        assertThat(response.getStatusCode().value()).isEqualTo(503);
+        assertThat(String.valueOf(response.getHeaders().getContentType())).doesNotContain("zip");
+        assertThat(new String(response.getBody(), java.nio.charset.StandardCharsets.UTF_8))
+                .contains("MEDIA_STORAGE_UNAVAILABLE");
+    }
+
+    @Test
     void rejectsEmptySelectionAndForeignAsset() {
         ResponseEntity<String> empty = rest.exchange("/api/v1/media-assets/batch-download", HttpMethod.POST,
                 new HttpEntity<>(Map.of("projectId", projectId, "assetIds", List.of()), jsonHeaders()), String.class);

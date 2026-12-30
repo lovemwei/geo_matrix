@@ -75,7 +75,7 @@ public class VideoMixTaskService {
         long cost = prices.priceOf("MIX");
         String taskId = UUID.randomUUID().toString();
         Instant now = Instant.now();
-        grain.reserve(operator.tenantId(), "mix:" + taskId + ":reserve", cost, taskId);
+        grain.reserve(operator.tenantId(), "mix:" + taskId + ":reserve", cost, "video_mix_task", taskId);
         VideoMixTask task = new VideoMixTask(taskId, operator.tenantId(), project.id(), title, script,
                 Boolean.TRUE.equals(command.subtitleEnabled()), duration, spec, String.join(",", clips), groupId,
                 "PENDING", null, cost, cost, 0, 0, now, null, null, operator.memberId(), now, now);
@@ -111,7 +111,8 @@ public class VideoMixTaskService {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "该任务已合成完成");
         }
         long cost = prices.priceOf("MIX");
-        grain.reserve(task.tenantId(), "mix:" + task.id() + ":retry:" + (task.attempts() + 1), cost, task.id());
+        grain.reserve(task.tenantId(), "mix:" + task.id() + ":retry:" + (task.attempts() + 1), cost,
+                "video_mix_task", task.id());
         tasks.requeue(task.id());
         audit.record(new AuditRecorder.AuditEntry(task.tenantId(), operator.memberId(), "video.mix.retried",
                 "video_mix_task", task.id(), null, Map.of("reserved", cost)));

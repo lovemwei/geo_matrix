@@ -101,7 +101,8 @@ public class SmartImageTaskService {
         long estimated = unit * titles.size();
         String taskId = UUID.randomUUID().toString();
         Instant now = Instant.now();
-        grain.reserve(operator.tenantId(), "sit:" + taskId + ":reserve", estimated, taskId);
+        grain.reserve(operator.tenantId(), "sit:" + taskId + ":reserve", estimated,
+                "smart_image_task", taskId);
         tasks.insert(new SmartImageTask(taskId, operator.tenantId(), project.id(), category, titles, knowledgeBaseId,
                 template.id(), articleLength, titles.size(), groupId, "PENDING", 0, estimated, estimated, 0, 0,
                 now, null, null, operator.memberId(), now, now));
@@ -140,7 +141,8 @@ public class SmartImageTaskService {
         int missingTexts = task.titles().size() - texts.listByCreationJob(task.id()).size();
         long amount = prices.priceOf("DESCRIPTION") * Math.max(0, missingTexts);
         // 只为缺失的短文重新预占；只补图片时 amount 为 0，reserve 直接返回
-        grain.reserve(task.tenantId(), "sit:" + task.id() + ":retry:" + (task.attempts() + 1), amount, task.id());
+        grain.reserve(task.tenantId(), "sit:" + task.id() + ":retry:" + (task.attempts() + 1), amount,
+                "smart_image_task", task.id());
         tasks.requeue(task.id());
         audit.record(new AuditRecorder.AuditEntry(task.tenantId(), operator.memberId(), "image.smart.retried",
                 "smart_image_task", task.id(), null, Map.of("missingTexts", missingTexts,

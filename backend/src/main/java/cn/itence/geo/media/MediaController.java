@@ -1,7 +1,10 @@
 package cn.itence.geo.media;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
 import org.springframework.http.ContentDisposition;
@@ -140,17 +143,25 @@ public class MediaController {
         return service.regenerateBatch(operators.require(httpRequest), request.projectId(), request.assetIds());
     }
 
-    /** 批量打包下载：先校验归属、状态与总量，再流式写 ZIP。 */
+    /** 批量打包下载：先校验归属、状态与总量，ZIP 完整写好后一次性回写，避免中途失败产出损坏包。 */
     @PostMapping("/media-assets/batch-download")
     public void batchDownload(@Valid @RequestBody BatchDownloadRequest request, HttpServletRequest httpRequest,
                               HttpServletResponse response) throws IOException {
         MediaService.BatchPackage bundle = service.prepareBatchDownload(operators.require(httpRequest),
                 request.projectId(), request.assetIds());
-        response.setContentType("application/zip");
-        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
-                .filename(bundle.filename(), StandardCharsets.UTF_8).build().toString());
-        service.writeBatch(bundle, response.getOutputStream());
-        response.flushBuffer();
+        Path zip = service.buildBatchFile(bundle);
+        try {
+            response.setContentType("application/zip");
+            response.setHeader(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                    .filename(bundle.filename(), StandardCharsets.UTF_8).build().toString());
+            response.setContentLengthLong(Files.size(zip));
+            try (InputStream input = Files.newInputStream(zip)) {
+                input.transferTo(response.getOutputStream());
+            }
+            response.flushBuffer();
+        } finally {
+            Files.deleteIfExists(zip);
+        }
     }
 
     @PatchMapping("/media-assets/{id}")

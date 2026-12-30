@@ -85,7 +85,8 @@ public class ImageGenerationService {
         String generationId = UUID.randomUUID().toString();
         String jobId = UUID.randomUUID().toString();
         // 先预占再落库：同一事务内，余额不足时不会留下半条请求
-        grain.reserve(operator.tenantId(), "igen:" + generationId + ":reserve", estimated, generationId);
+        grain.reserve(operator.tenantId(), "igen:" + generationId + ":reserve", estimated,
+                "image_generation", generationId);
         ImageGeneration generation = new ImageGeneration(generationId, operator.tenantId(), project.id(), prompt,
                 negative, spec, mode, count, groupId, references, "PENDING", 0, estimated, estimated, 0,
                 operator.memberId(), now, now);
@@ -132,7 +133,7 @@ public class ImageGenerationService {
         long amount = unit * missing;
         // 上一次尝试已把未生成部分的算粒退回，补跑前按缺失张数重新预占
         grain.reserve(generation.tenantId(), "igen:" + generation.id() + ":retry:" + (job.attempts() + 1),
-                amount, generation.id());
+                amount, "image_generation", generation.id());
         generations.requeueJob(job.id());
         audit.record(new AuditRecorder.AuditEntry(generation.tenantId(), operator.memberId(),
                 "image.generation.retried", "image_generation", generation.id(), null,

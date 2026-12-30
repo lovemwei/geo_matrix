@@ -116,11 +116,11 @@ OpenAPI 文档在 `/v3/api-docs`，接口调试页在 [Swagger UI](http://127.0.
 
 25. AI 图片创作。`POST /api/v1/image-generations` 提交文生图或图生图（`projectId`、`prompt`、`negativePrompt`、`spec` 如 `1080x1350`、`mode` 为 `TEXT2IMG` 或 `IMG2IMG`、`count` 1～10、`referenceAssetIds` 最多 3 个、可选 `groupId`）。图生图必须带同项目 `READY` 的图片素材，文生图不接受参考图；规格边长 200～2048。提交时按张预占算粒（`GEO_GRAIN_PRICE_IMAGE`），`ImageGenerationWorker` 在 worker profile 按缺失序号补齐，产物以来源 `AI` 入素材库并排队派生，未指定分组时自动建「AI 图片-xxxxxxxx」。`GET /api/v1/image-generations?projectId=&limit=` 与 `GET /api/v1/image-generations/{id}` 返回进度与成品引用；`POST /api/v1/image-generations/{id}/retry` 只补缺失张数并只为缺失部分重新预占。成功部分结算、其余退回，重复完成不重复扣费。
 
-26. 文本资源分类与素材打包。`GET /api/v1/text-resources` 支持 `category` 过滤，`GET /api/v1/text-resources/categories?projectId=&kind=` 返回已有分类，`PATCH /api/v1/text-resources/{id}/category` 归类（传空串清除），`POST /api/v1/text-resources` 可带 `category`（≤64 字）；分类只影响维护视角，组稿与发布仍按分组取内容。素材打包：`POST /api/v1/media-assets/batch-download` 传 `projectId` 与 1～50 个 `assetIds`，先校验归属、状态（`READY`／`ARCHIVED`）与总量（≤300MB），再流式返回 ZIP（条目 `media/01-原名.png`）。
+26. 文本资源分类与素材打包。`GET /api/v1/text-resources` 支持 `category` 过滤，`GET /api/v1/text-resources/categories?projectId=&kind=` 返回已有分类，`PATCH /api/v1/text-resources/{id}/category` 归类（传空串清除），`POST /api/v1/text-resources` 可带 `category`（≤64 字）；分类只影响维护视角，组稿与发布仍按分组取内容。素材打包：`POST /api/v1/media-assets/batch-download` 传 `projectId` 与 1～50 个 `assetIds`，先校验归属、状态（`READY`／`ARCHIVED`）与总量（≤300MB），ZIP 完整写到临时文件后再回写（中途存储失败返回错误，不会产出半截包）。
 
 27. 智能制图。`POST /api/v1/smart-image-tasks` 传 `projectId`、`titleCategory`（标题资源分类）、`templateId`（须 ACTIVE）、可选 `knowledgeBaseId`（留空用项目默认库）、`articleLength`（100～600）、`count`（1～10）与可选 `groupId`。提交时按分类取 ACTIVE 标题并冻结，`SmartImageWorker` 在 worker profile 先补 GEO 短文（入 `text_resource`，`kind=DESCRIPTION`、`category=标题分类`），再经模板渲染出图（`media_asset` 来源 `TEMPLATE`，`creation_job_id` 为任务号、`output_no` 为序号）。算粒只按短文计（`GEO_GRAIN_PRICE_DESCRIPTION`），模板渲染是本机合并不计费；`GET /api/v1/smart-image-tasks?projectId=` 与 `/{id}` 返回进度、短文与成品，`POST /{id}/retry` 只为缺失序号补跑。
 
-28. 私信聚合与自动回复。适配器按能力位开放：`GET /api/v1/channel-messages/capabilities?projectId=` 返回每个账号的 `readEnabled`／`replyEnabled`、未读数与同步状态；`POST /channel-messages/sync`（`projectId`、`accountId`）按渠道游标拉取，消息以（账号，平台消息号）唯一去重；`GET /channel-messages?projectId=&accountId=&unreadOnly=&limit=`、`POST /channel-messages/{id}/read`、`POST /channel-messages/{id}/replies`（内容 1～1000 字，回复成功后写一条 `OUT` 消息）。渠道未声明能力时返回 409 `CHANNEL_CAPABILITY_UNAVAILABLE`。自动回复：`GET|POST /auto-reply-rules`、`PATCH|DELETE /auto-reply-rules/{id}`（`KEYWORD` 或 `DEFAULT`、关键词 ≤20 个、`priority` 0～1000、`accountId` 留空表示项目级）、`GET /auto-reply-logs?projectId=`；`AutoReplyWorker` 在 worker profile 每轮处理 20 条未回复消息，按账号专属 → 项目级、同层优先级升序匹配，一条消息只回一次。
+28. 私信聚合与自动回复。适配器按能力位开放：`GET /api/v1/channel-messages/capabilities?projectId=` 返回每个账号的 `readEnabled`／`replyEnabled`、未读数与同步状态；`POST /channel-messages/sync`（`projectId`、`accountId`）按渠道游标拉取，消息以（账号，平台消息号）唯一去重；`GET /channel-messages?projectId=&accountId=&unreadOnly=&limit=`、`POST /channel-messages/{id}/read`、`POST /channel-messages/{id}/replies`（内容 1～1000 字，回复成功后写一条 `OUT` 消息）。渠道未声明能力时返回 409 `CHANNEL_CAPABILITY_UNAVAILABLE`。自动回复：`GET|POST /auto-reply-rules`、`PATCH|DELETE /auto-reply-rules/{id}`（`KEYWORD` 或 `DEFAULT`、关键词 ≤20 个、`priority` 0～1000、`accountId` 留空表示项目级）、`GET /auto-reply-logs?projectId=`；`AutoReplyWorker` 在 worker profile 每轮处理 20 条未回复消息，按账号专属 → 项目级、同层优先级升序匹配，一条消息只回一次。多租户部署可设置 `GEO_DELIVERY_AUTO_REPLY_TENANT_ID` 让 Worker 只扫描指定租户（留空为全部租户）。
 
 29. 智能体中心。`POST /api/v1/agents`（`projectId`、`name`、`category`、`description`、`systemPrompt` 1～2000 字、`knowledgeBaseIds` ≤5）建目录，同名 409；`GET /api/v1/agents?projectId=&category=&keyword=&status=` 默认只返回 `ACTIVE`，`GET /agents/categories` 返回已有分类；`PATCH /agents/{id}` 改内容或传 `archive` 归档与恢复。关联知识库须为同项目 `ACTIVE` 库。本轮只做目录与系统提示词，聊天能力等模型权限确认后再开。
 
@@ -164,7 +164,7 @@ npm run dev
 mvn -f backend/pom.xml test
 ```
 
-单元测试直接运行。集成测试（幂等与审计 9、计划草稿与权限 8、媒体入库 4、媒体派生 4、素材列表分页与批量重算 3、素材处理队列 3、模板制图 2、视频规格 1、知识库与提示词 5、创作链路 3、图片生成 5、文本分类 2、素材批量下载 2、智能制图 4、私信与自动回复 3、智能体目录 3、快速成片 3、渠道账号 4、渠道授权 6、稿件与审核 4、审核辅助 2、预览与确认 12、发布执行 4、执行保障与交付 6、平台原生定时与去重 3、批量与通知 3、监控与恢复 3、终端执行 8）需要真实 MySQL 8.0.35 与 S3 兼容存储（本项目不使用 Docker）：预先创建测试库并起好 S3 后设置 `GEO_TEST_DB_*` 与 `GEO_S3_*`，任一未配置时自动跳过（幂等测试键带运行前缀；计划与媒体测试在每个用例前清空组织类数据）。
+单元测试直接运行。集成测试（幂等与审计 9、计划草稿与权限 8、媒体入库 4、媒体派生 4、素材列表分页与批量重算 3、素材处理队列 3、模板制图 2、视频规格 1、知识库与提示词 5、创作链路 3、图片生成 5、文本分类 2、素材批量下载 3、智能制图 4、私信与自动回复 4、智能体目录 3、快速成片 3、渠道账号 4、渠道授权 6、稿件与审核 4、审核辅助 2、预览与确认 12、发布执行 4、执行保障与交付 6、平台原生定时与去重 3、批量与通知 3、监控与恢复 3、终端执行 8）需要真实 MySQL 8.0.35 与 S3 兼容存储（本项目不使用 Docker）：预先创建测试库并起好 S3 后设置 `GEO_TEST_DB_*` 与 `GEO_S3_*`，任一未配置时自动跳过（幂等测试键带运行前缀；计划与媒体测试在每个用例前清空组织类数据）。
 
 ```powershell
 $env:GEO_TEST_DB_URL = 'jdbc:mysql://127.0.0.1:3307/geo_matrix_test'
@@ -173,7 +173,7 @@ $env:GEO_TEST_DB_PASSWORD = 'geo_matrix_dev_2026'
 mvn -f backend/pom.xml test
 ```
 
-当前共 195 项：单元 96 项直接执行；其余 99 项集成测试需 `GEO_TEST_DB_*` 指向的 MySQL（其中 19 项还需 `GEO_S3_*`）。未配置数据库时报告 `Tests run: 195, Skipped: 99`（执行的 96 项全过）；只配 MySQL 时实测 `Tests run: 195, Failures: 0, Errors: 0, Skipped: 19`（CI 即此口径，跳过项依赖对象存储）；补齐 S3 后为本机全绿 `Tests run: 195, Failures: 0, Errors: 0, Skipped: 0`。
+当前共 220 项：单元 96 项直接执行；其余 124 项集成测试需 `GEO_TEST_DB_*` 指向的 MySQL（其中 19 项还需 `GEO_S3_*`）。未配置数据库时报告 `Tests run: 220, Skipped: 124`（执行的 96 项全过）；只配 MySQL 时实测 `Tests run: 220, Failures: 0, Errors: 0, Skipped: 19`（CI 即此口径，跳过项依赖对象存储）；补齐 S3 后为本机全绿 `Tests run: 220, Failures: 0, Errors: 0, Skipped: 0`。
 
 ## 持续集成与分支策略
 
@@ -223,6 +223,7 @@ node scripts/license-scan.mjs frontend
 | `GEO_EXECUTOR_CLAIM_LIMIT` | 单次认领上限，默认 5（请求可覆盖，服务端夹在 1～20） |
 | `GEO_EXECUTOR_LEASE_SECONDS` | 终端认领与发送许可的租约时长，默认 300；发布耗时更长时由终端调用 `extend` 续租 |
 | `GEO_CHANNEL_WEBHOOK_SECRET` | 渠道回调验签密钥，用于校验 `X-Signature`，未配置时拒绝回调 |
+| `GEO_DELIVERY_AUTO_REPLY_TENANT_ID` | 自动回复 Worker 的租户分片；留空扫描全部租户，设置后只处理该租户的消息 |
 | `GEO_CHANNEL_PROVIDER` | 渠道适配实现：`stub`（默认本地替身，通配所有渠道并打印替身告警）/ `douyin`（抖音适配骨架，未覆盖的渠道直接失败） |
 | `GEO_CHANNEL_REDIRECT_URI` | 官方授权回调地址，写入授权会话并传给平台；留空表示由平台控制台配置 |
 | `GEO_PUBLISH_PROVIDER` | 发布通道：`stub`（默认）/ `channel`（走渠道适配实现，需同时配置 `GEO_CHANNEL_PROVIDER`） |

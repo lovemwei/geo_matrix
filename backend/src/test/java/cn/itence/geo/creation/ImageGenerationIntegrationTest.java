@@ -103,6 +103,16 @@ class ImageGenerationIntegrationTest {
         assertThat(wallet.get("available").asLong()).isEqualTo(80);
         assertThat(wallet.get("frozen").asLong()).isZero();
 
+        // 流水来源标记为图片创作任务，而不是通用的 creation_job
+        JsonNode ledger = get("/api/v1/grain-wallet/ledger?limit=50", token).getBody();
+        boolean tagged = false;
+        for (JsonNode entry : ledger) {
+            if ("image_generation".equals(entry.get("refType").asText())) {
+                tagged = true;
+            }
+        }
+        assertThat(tagged).isTrue();
+
         // 产物进素材库，来源仍是 AI，并且已按请求号自动建分组
         JsonNode assets = get("/api/v1/media-assets?projectId=" + projectId + "&source=AI", token).getBody();
         assertThat(assets).hasSize(2);

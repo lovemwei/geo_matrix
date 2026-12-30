@@ -1,5 +1,32 @@
 # GEO 智推矩阵变更记录
 
+## 2026-12-30 · 修复审查遗留的 P2/P3 项
+
+按[未提交改动代码审查](./未提交改动代码审查.md)第 3 节清单修复四项不依赖平台凭据的问题，并补 2 个集成用例；其余平台/架构类项保留排期。
+
+### 批量下载先落临时文件（P2）
+
+- `MediaService.buildBatchFile` 先把 ZIP 完整写到临时文件，`MediaController` 在响应提交前写完再回写 `Content-Length` 并删除临时文件；存储读取失败（如入库大小与对象不一致）会在响应提交前抛出 `MEDIA_STORAGE_UNAVAILABLE`（503），不再返回 200 加半截损坏 ZIP。
+- 新增 `MediaBatchDownloadIntegrationTest.returnsErrorInsteadOfBrokenZipWhenStorageReadFailsMidway`：篡改第二张素材的 `size_bytes` 模拟中途失败，断言 503 且响应不是 ZIP。
+
+### 自动回复 Worker 可租户分片（P2）
+
+- `DeliveryRepository.pendingAutoReply(limit, tenantId)` 支持按租户过滤；`AutoReplyProcessor` 读取 `geo.delivery.auto-reply.tenant-id`（`GEO_DELIVERY_AUTO_REPLY_TENANT_ID`，默认空 = 全部租户）。单租户默认行为不变，多租户可为每个租户各起一个 Worker 并设置该变量。
+- 新增 `DeliveryIntegrationTest.pendingAutoReplyCanBeScopedToTenant`：无过滤、按当前租户、按不存在的租户三种口径核对。
+
+### 算粒流水按业务来源标记（P3）
+
+- `GrainService.reserve/settle/release` 新增带 `refType` 的重载（旧签名保留，默认 `creation_request` / `creation_job` 兼容既有调用）；图片创作、智能制图、快速成片的预占、结算与退回分别写入 `image_generation`、`smart_image_task`、`video_mix_task`，不再全部记成 `creation_job`。
+- `ImageGenerationIntegrationTest` 增补流水 `refType` 断言。
+
+### 授权到期天数随停留刷新（P3）
+
+- 矩阵账号页新增 `now` 响应式时间（每 60 秒刷新，卸载时清理定时器），授权到期提醒、剩余天数标签与等级在页面跨天后自动更新，不再停在打开时的计算值。
+
+### 验证
+
+- 后端全量 220 项通过（真实 MySQL 8.0.35 + S3 兼容存储，0 失败 0 跳过）；前端 `npm run build`（vue-tsc + vite）通过。
+
 ## 2026-12-10 · B5-2：快速成片（V27，占位清零）
 
 补齐最后一个占位「快速成片」。按约定落**最小集**：标题 + 多镜头直拼 + 可选字幕；合成走可替换端口，本地替身用 jcodec 编出真实 MP4，接 FFmpeg 或外部合成服务时只换 `VideoComposer` 实现。至此侧栏 28 个入口全部有真实页面。

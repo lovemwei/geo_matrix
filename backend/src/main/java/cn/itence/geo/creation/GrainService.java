@@ -71,6 +71,11 @@ public class GrainService {
 
     @Transactional
     public void reserve(String tenantId, String businessKey, long amount, String requestId) {
+        reserve(tenantId, businessKey, amount, "creation_request", requestId);
+    }
+
+    @Transactional
+    public void reserve(String tenantId, String businessKey, long amount, String refType, String requestId) {
         if (amount <= 0) {
             return;
         }
@@ -84,22 +89,32 @@ public class GrainService {
         long available = wallet.available() - amount;
         long frozen = wallet.frozen() + amount;
         repository.updateWallet(tenantId, available, frozen);
-        writeLedger(tenantId, businessKey, "RESERVE", amount, available, frozen, "creation_request", requestId);
+        writeLedger(tenantId, businessKey, "RESERVE", amount, available, frozen, refType, requestId);
     }
 
     @Transactional
     public void settle(String tenantId, String businessKey, long amount, String jobId) {
+        settle(tenantId, businessKey, amount, "creation_job", jobId);
+    }
+
+    @Transactional
+    public void settle(String tenantId, String businessKey, long amount, String refType, String jobId) {
         if (amount <= 0) {
             return;
         }
         GrainRepository.Wallet wallet = repository.lockWallet(tenantId);
         long frozen = Math.max(0, wallet.frozen() - amount);
         repository.updateWallet(tenantId, wallet.available(), frozen);
-        writeLedger(tenantId, businessKey, "SETTLE", amount, wallet.available(), frozen, "creation_job", jobId);
+        writeLedger(tenantId, businessKey, "SETTLE", amount, wallet.available(), frozen, refType, jobId);
     }
 
     @Transactional
     public void release(String tenantId, String businessKey, long amount, String jobId) {
+        release(tenantId, businessKey, amount, "creation_job", jobId);
+    }
+
+    @Transactional
+    public void release(String tenantId, String businessKey, long amount, String refType, String jobId) {
         if (amount <= 0) {
             return;
         }
@@ -107,7 +122,7 @@ public class GrainService {
         long frozen = Math.max(0, wallet.frozen() - amount);
         long available = wallet.available() + amount;
         repository.updateWallet(tenantId, available, frozen);
-        writeLedger(tenantId, businessKey, "RELEASE", amount, available, frozen, "creation_job", jobId);
+        writeLedger(tenantId, businessKey, "RELEASE", amount, available, frozen, refType, jobId);
     }
 
     @Transactional

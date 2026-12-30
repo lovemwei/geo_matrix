@@ -8,6 +8,7 @@ import java.util.UUID;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import cn.itence.geo.channel.ChannelAccount;
@@ -31,20 +32,23 @@ public class AutoReplyProcessor {
     private final ChannelAdapterRegistry adapters;
     private final ChannelCredentialService credentials;
     private final AuditRecorder audit;
+    private final String tenantFilter;
 
     public AutoReplyProcessor(DeliveryRepository messages, ChannelRepository channels,
                               ChannelAdapterRegistry adapters, ChannelCredentialService credentials,
-                              AuditRecorder audit) {
+                              AuditRecorder audit,
+                              @Value("${geo.delivery.auto-reply.tenant-id:}") String tenantFilter) {
         this.messages = messages;
         this.channels = channels;
         this.adapters = adapters;
         this.credentials = credentials;
         this.audit = audit;
+        this.tenantFilter = tenantFilter == null || tenantFilter.isBlank() ? null : tenantFilter.trim();
     }
 
-    /** 处理一批待回复消息，返回本轮处理条数。 */
+    /** 处理一批待回复消息，返回本轮处理条数；配置了租户分片时只处理该租户的消息。 */
     public int processBatch(int limit) {
-        List<ChannelMessage> pending = messages.pendingAutoReply(limit);
+        List<ChannelMessage> pending = messages.pendingAutoReply(limit, tenantFilter);
         int handled = 0;
         for (ChannelMessage message : pending) {
             // 先用日志唯一键抢占：多 Worker 并发时只有第一个能处理同一条消息，避免重复回复

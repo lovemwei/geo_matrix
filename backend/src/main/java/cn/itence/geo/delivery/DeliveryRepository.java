@@ -78,12 +78,19 @@ public class DeliveryRepository {
                 Timestamp.from(repliedAt), Timestamp.from(repliedAt), id);
     }
 
-    /** 自动回复候选：收到的、还没有处理日志的消息。 */
-    public List<ChannelMessage> pendingAutoReply(int limit) {
-        return jdbc.query(sql() + " LEFT JOIN auto_reply_log l ON l.message_id = m.id "
-                        + "WHERE m.direction = 'IN' AND m.replied_at IS NULL AND l.id IS NULL "
-                        + "ORDER BY m.sent_at LIMIT ?",
-                mapper(), limit);
+    /** 自动回复候选：收到的、还没有处理日志的消息；tenantId 非空时只扫描该租户。 */
+    public List<ChannelMessage> pendingAutoReply(int limit, String tenantId) {
+        StringBuilder sql = new StringBuilder(sql())
+                .append(" LEFT JOIN auto_reply_log l ON l.message_id = m.id ")
+                .append("WHERE m.direction = 'IN' AND m.replied_at IS NULL AND l.id IS NULL ");
+        List<Object> args = new ArrayList<>();
+        if (tenantId != null && !tenantId.isBlank()) {
+            sql.append("AND m.tenant_id = ? ");
+            args.add(tenantId.trim());
+        }
+        sql.append("ORDER BY m.sent_at LIMIT ?");
+        args.add(limit);
+        return jdbc.query(sql.toString(), mapper(), args.toArray());
     }
 
     public Optional<SyncState> findSync(String accountId) {
