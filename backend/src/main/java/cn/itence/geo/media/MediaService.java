@@ -414,7 +414,12 @@ public class MediaService {
             }
             return temp;
         } catch (IOException | RuntimeException ex) {
-            Files.deleteIfExists(temp);
+            try {
+                Files.deleteIfExists(temp);
+            } catch (IOException cleanup) {
+                // 清理失败不掩盖原始错误
+                ex.addSuppressed(cleanup);
+            }
             throw ex;
         }
     }
@@ -428,7 +433,14 @@ public class MediaService {
                         safeStem(asset.originalName()), extensionOf(asset));
                 try (InputStream file = storage.openStream(asset.objectKey())) {
                     zip.putNextEntry(new ZipEntry(name));
-                    if (file.transferTo(zip) != asset.sizeBytes()) {
+                    long copied;
+                    try {
+                        copied = file.transferTo(zip);
+                    } catch (IOException ex) {
+                        throw new BusinessException(ErrorCode.MEDIA_STORAGE_UNAVAILABLE,
+                                "读取素材内容失败，请稍后重试", ex.getClass().getSimpleName());
+                    }
+                    if (copied != asset.sizeBytes()) {
                         throw new BusinessException(ErrorCode.MEDIA_STORAGE_UNAVAILABLE,
                                 "素材大小与入库记录不一致，请刷新后重试");
                     }

@@ -160,7 +160,11 @@ public class MediaController {
             }
             response.flushBuffer();
         } finally {
-            Files.deleteIfExists(zip);
+            try {
+                Files.deleteIfExists(zip);
+            } catch (IOException cleanup) {
+                // 响应可能已提交，清理失败不影响结果
+            }
         }
     }
 

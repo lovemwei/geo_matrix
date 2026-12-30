@@ -2,7 +2,10 @@ package cn.itence.geo.delivery;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.Map;
+import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -163,9 +166,27 @@ class DeliveryIntegrationTest {
         post("/api/v1/channel-messages/sync", token, Map.of("projectId", projectId, "accountId", accountId));
         String tenantId = jdbc.queryForObject("SELECT tenant_id FROM client_project WHERE id = ?",
                 String.class, projectId);
+        // 另一个租户也有一条待回复消息，用于验证分片过滤真正排除其他租户
+        String otherTenantId = UUID.randomUUID().toString();
+        String otherProjectId = UUID.randomUUID().toString();
+        String otherAccountId = UUID.randomUUID().toString();
+        Instant now = Instant.now();
+        jdbc.update("INSERT INTO tenant (id, name, timezone, created_at) VALUES (?, ?, ?, ?)",
+                otherTenantId, "别家租户", "Asia/Shanghai", Timestamp.from(now));
+        jdbc.update("INSERT INTO client_project (id, tenant_id, name, status, created_at) VALUES (?, ?, ?, ?, ?)",
+                otherProjectId, otherTenantId, "别家项目", "ACTIVE", Timestamp.from(now));
+        jdbc.update("INSERT INTO channel_account (id, tenant_id, project_id, channel, account_identifier, "
+                        + "display_name, source, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                otherAccountId, otherTenantId, otherProjectId, "DOUYIN", "dy-other-tenant", "别家号", "MANUAL",
+                UUID.randomUUID().toString(), Timestamp.from(now));
+        repository.insertMessage(new ChannelMessage(UUID.randomUUID().toString(), otherTenantId, otherProjectId,
+                otherAccountId, "DOUYIN", "conv-other", "msg-other-tenant", "IN", "客户",
+                "其他租户的咨询", now, null, null, now));
+
         int all = repository.pendingAutoReply(20, null).size();
-        assertThat(all).isGreaterThanOrEqualTo(2);
-        assertThat(repository.pendingAutoReply(20, tenantId)).hasSize(all);
+        assertThat(all).isEqualTo(3);
+        assertThat(repository.pendingAutoReply(20, tenantId)).hasSize(2);
+        assertThat(repository.pendingAutoReply(20, otherTenantId)).hasSize(1);
         assertThat(repository.pendingAutoReply(20, "00000000-0000-0000-0000-000000000000")).isEmpty();
     }
 

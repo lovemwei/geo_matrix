@@ -103,15 +103,24 @@ class ImageGenerationIntegrationTest {
         assertThat(wallet.get("available").asLong()).isEqualTo(80);
         assertThat(wallet.get("frozen").asLong()).isZero();
 
-        // 流水来源标记为图片创作任务，而不是通用的 creation_job
+        // 流水来源标记为图片创作任务：预占与结算均带 image_generation，不再落到通用 creation_*
         JsonNode ledger = get("/api/v1/grain-wallet/ledger?limit=50", token).getBody();
-        boolean tagged = false;
+        boolean reserved = false;
+        boolean settled = false;
         for (JsonNode entry : ledger) {
-            if ("image_generation".equals(entry.get("refType").asText())) {
-                tagged = true;
+            String refType = entry.get("refType").asText();
+            assertThat(refType).isNotIn("creation_request", "creation_job");
+            if ("image_generation".equals(refType)) {
+                String action = entry.get("action").asText();
+                if ("RESERVE".equals(action)) {
+                    reserved = true;
+                } else if ("SETTLE".equals(action)) {
+                    settled = true;
+                }
             }
         }
-        assertThat(tagged).isTrue();
+        assertThat(reserved).isTrue();
+        assertThat(settled).isTrue();
 
         // 产物进素材库，来源仍是 AI，并且已按请求号自动建分组
         JsonNode assets = get("/api/v1/media-assets?projectId=" + projectId + "&source=AI", token).getBody();
