@@ -9,6 +9,10 @@ import MediaView from './views/MediaView.vue'
 import KnowledgeView from './views/KnowledgeView.vue'
 import PromptsView from './views/PromptsView.vue'
 import AiCreationView from './views/AiCreationView.vue'
+import AiImageView from './views/AiImageView.vue'
+import SmartImageView from './views/SmartImageView.vue'
+import AgentsView from './views/AgentsView.vue'
+import VideoMixView from './views/VideoMixView.vue'
 import CreationHistoryView from './views/CreationHistoryView.vue'
 import GrainView from './views/GrainView.vue'
 import TextResourcesView from './views/TextResourcesView.vue'
@@ -16,6 +20,9 @@ import ChannelAccountsView from './views/ChannelAccountsView.vue'
 import ContentDraftsView from './views/ContentDraftsView.vue'
 import PublishRecordsView from './views/PublishRecordsView.vue'
 import ExecutorsView from './views/ExecutorsView.vue'
+import MonitoringView from './views/MonitoringView.vue'
+import MessagesView from './views/MessagesView.vue'
+import AutoReplyView from './views/AutoReplyView.vue'
 import RoadmapView from './views/RoadmapView.vue'
 import TemplateImageView from './views/TemplateImageView.vue'
 import { roadmapEntries } from './layout/menu'
@@ -40,6 +47,10 @@ export const router = createRouter({
     { path: '/knowledge', component: KnowledgeView, meta: { title: '企业知识库' } },
     { path: '/prompts', component: PromptsView, meta: { title: '提示词管理' } },
     { path: '/ai-creation', component: AiCreationView, meta: { title: 'AI 一键创作' } },
+    { path: '/ai-image', component: AiImageView, meta: { title: 'AI 图片创作' } },
+    { path: '/smart-images', component: SmartImageView, meta: { title: '智能制图' } },
+    { path: '/agents', component: AgentsView, meta: { title: '智能体中心' } },
+    { path: '/video-mix', component: VideoMixView, meta: { title: '快速成片' } },
     { path: '/creation-history', component: CreationHistoryView, meta: { title: '创作历史' } },
     { path: '/grain', component: GrainView, meta: { title: '算粒明细' } },
     { path: '/text-resources', component: TextResourcesView, meta: { title: '文本资源' } },
@@ -50,6 +61,9 @@ export const router = createRouter({
     { path: '/templates', component: TemplateImageView, meta: { title: '模板制图' } },
     { path: '/projects', component: ProjectsView, meta: { title: '客户项目' } },
     { path: '/members', component: MembersView, meta: { title: '成员管理', adminOnly: true } },
+    { path: '/monitoring', component: MonitoringView, meta: { title: '运行监控', adminOnly: true } },
+    { path: '/messages', component: MessagesView, meta: { title: '私信聚合' } },
+    { path: '/auto-reply', component: AutoReplyView, meta: { title: '自动回复' } },
     ...roadmapRoutes,
     { path: '/:pathMatch(.*)*', component: NotFoundView, meta: { title: '页面不存在' } },
   ],

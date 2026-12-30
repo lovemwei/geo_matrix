@@ -75,6 +75,7 @@ geo:
       topic: ${GEO_GRAIN_PRICE_TOPIC:1}
       description: ${GEO_GRAIN_PRICE_DESCRIPTION:2}
       image: ${GEO_GRAIN_PRICE_IMAGE:10}
+      mix: ${GEO_GRAIN_PRICE_MIX:20}
   publish:
     # 发布通道：stub 本地替身（默认）/ channel 走渠道适配实现
     provider: ${GEO_PUBLISH_PROVIDER:stub}
@@ -102,6 +103,24 @@ geo:
   creation:
     poll-interval-ms: ${GEO_CREATION_POLL_INTERVAL_MS:2000}
     initial-delay-ms: ${GEO_CREATION_INITIAL_DELAY_MS:3000}
+  image:
+    # AI 图片创作队列：轮询间隔、单批初始延迟与处理租约（过期可被其他 Worker 收回）
+    poll-interval-ms: ${GEO_IMAGE_POLL_INTERVAL_MS:2000}
+    initial-delay-ms: ${GEO_IMAGE_INITIAL_DELAY_MS:3000}
+    lease-seconds: ${GEO_IMAGE_LEASE_SECONDS:120}
+  video:
+    # 快速成片的合成实现：stub 本地 jcodec 编码（默认）/ ffmpeg 或外部合成服务
+    provider: ${GEO_VIDEO_PROVIDER:stub}
+  delivery:
+    # 自动回复：Worker 轮询间隔与初始延迟（仅 worker profile 生效）
+    auto-reply:
+      poll-interval-ms: ${GEO_DELIVERY_AUTO_REPLY_POLL_INTERVAL_MS:5000}
+      initial-delay-ms: ${GEO_DELIVERY_AUTO_REPLY_INITIAL_DELAY_MS:8000}
+  smart-image:
+    # 智能制图队列：一批含多次模型与渲染调用，轮询更慢、租约更长
+    poll-interval-ms: ${GEO_SMART_IMAGE_POLL_INTERVAL_MS:3000}
+    initial-delay-ms: ${GEO_SMART_IMAGE_INITIAL_DELAY_MS:3000}
+    lease-seconds: ${GEO_SMART_IMAGE_LEASE_SECONDS:180}
 
 management:
   endpoints:

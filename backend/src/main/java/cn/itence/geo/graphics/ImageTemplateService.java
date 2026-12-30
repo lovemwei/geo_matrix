@@ -200,7 +200,8 @@ public class ImageTemplateService {
                 texts.put("BRAND", brand);
                 TemplateRenderer.Rendered rendered = renderer.render(layout, template.width(), template.height(),
                         texts);
-                assets.add(store(operator, template, groupId, rendered, titles.get(index), index + 1));
+                assets.add(store(operator.tenantId(), template.projectId(), template, groupId, rendered,
+                        operator.memberId(), index + 1, null, 0));
             }
             audit.record(new AuditRecorder.AuditEntry(operator.tenantId(), operator.memberId(),
                     "image.template.rendered", "image_template", template.id(), null,
@@ -220,21 +221,52 @@ public class ImageTemplateService {
         }
     }
 
-    private MediaService.AssetResponse store(AuthenticatedOperator operator, ImageTemplate template, String groupId,
-                                             TemplateRenderer.Rendered rendered, String title, int index) {
+    /**
+     * 智能制图内部渲染：Worker 没有登录身份，按任务冻结的租户、项目与模板渲染。
+     * 产物记录来源任务号与序号，重跑时按序号补齐，不会重复入库。
+     */
+    public record TaskRenderItem(int number, String title, String description) {
+    }
+
+    public List<MediaService.AssetResponse> renderForTask(String tenantId, String projectId, String templateId,
+                                                          List<TaskRenderItem> items, String groupId, String brand,
+                                                          String createdBy, String taskId) {
+        ImageTemplate template = templates.find(templateId)
+                .filter(row -> tenantId.equals(row.tenantId()) && projectId.equals(row.projectId()))
+                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_ACCESSIBLE, "渲染模板不存在或不可访问"));
+        if (!"ACTIVE".equals(template.status())) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "模板已归档，无法渲染");
+        }
+        TemplateLayout.Layout layout = layoutOf(template);
+        List<MediaService.AssetResponse> assets = new ArrayList<>();
+        for (TaskRenderItem item : items) {
+            Map<String, String> texts = new LinkedHashMap<>();
+            texts.put("TITLE", item.title());
+            texts.put("DESCRIPTION", item.description());
+            texts.put("BRAND", brand == null ? "" : brand);
+            TemplateRenderer.Rendered rendered = renderer.render(layout, template.width(), template.height(), texts);
+            assets.add(store(tenantId, projectId, template, groupId, rendered, createdBy, item.number(), taskId,
+                    item.number()));
+        }
+        return assets;
+    }
+
+    private MediaService.AssetResponse store(String tenantId, String projectId, ImageTemplate template, String groupId,
+                                             TemplateRenderer.Rendered rendered, String createdBy, int index,
+                                             String jobId, int outputNo) {
         String assetId = UUID.randomUUID().toString();
         String fileName = "template-" + template.id().substring(0, 8) + "-" + index + ".png";
-        String objectKey = MediaValidation.objectKey(template.projectId(), assetId, fileName);
+        String objectKey = MediaValidation.objectKey(projectId, assetId, fileName);
         storage.put(objectKey, rendered.contentType(), rendered.bytes().length,
                 new ByteArrayInputStream(rendered.bytes()));
         Instant now = Instant.now();
         String checksum = sha256(rendered.bytes());
-        media.insertGeneratedAsset(assetId, template.tenantId(), template.projectId(), groupId, "TEMPLATE",
-                fileName, objectKey, rendered.contentType(), rendered.bytes().length, rendered.width(),
-                rendered.height(), checksum, operator.memberId(), now, null, 0);
+        media.insertGeneratedAsset(assetId, tenantId, projectId, groupId, "TEMPLATE", fileName, objectKey,
+                rendered.contentType(), rendered.bytes().length, rendered.width(), rendered.height(), checksum,
+                createdBy, now, jobId, outputNo);
         MediaAsset asset = media.findAsset(assetId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.INTERNAL_ERROR, null));
-        mediaService.queueDerivation(asset, operator.memberId(), "DERIVE");
+        mediaService.queueDerivation(asset, createdBy, "DERIVE");
         return MediaService.AssetResponse.of(asset);
     }
 

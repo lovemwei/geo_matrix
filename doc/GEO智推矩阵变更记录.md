@@ -1,5 +1,202 @@
 # GEO 智推矩阵变更记录
 
+## 2026-12-10 · B5-2：快速成片（V27，占位清零）
+
+补齐最后一个占位「快速成片」。按约定落**最小集**：标题 + 多镜头直拼 + 可选字幕；合成走可替换端口，本地替身用 jcodec 编出真实 MP4，接 FFmpeg 或外部合成服务时只换 `VideoComposer` 实现。至此侧栏 28 个入口全部有真实页面。
+
+### 数据与计费（V27）
+
+- `video_mix_task`：单表兼队列（`attempts`、`available_at`、`lease_until`、`last_error`）；冻结标题、脚本、字幕开关、时长、规格与素材列表；产物以（任务号，序号 1）唯一，补跑不重复入库。
+- 算粒新增 `MIX` 单价（`GEO_GRAIN_PRICE_MIX`，默认 20），快速成片**按次**计费：提交预占、成功结算、失败整笔退回；`GrainProperties.priceOf` 增加 `MIX` 分支。
+
+### 合成端口
+
+- 新增 [VideoComposer](../backend/src/main/java/cn/itence/geo/mix/VideoComposer.java) 端口（`Clip`／`ComposeRequest`／`Composed`）与 [StubVideoComposer](../backend/src/main/java/cn/itence/geo/mix/StubVideoComposer.java)：
+  - 逐段取首帧（`FrameGrab`）按 cover 缩放，坏素材回退品牌渐变，不拖垮整批；
+  - 用 `AWTSequenceEncoder`（jcodec-javase）按 5fps 编成 H.264 MP4，无音轨；标题在前 2 秒烧入顶部，字幕烧入底部；
+  - 规格边长 200～2048 且取偶数，满足编码器要求；
+  - 目标时长按段数均分帧数。真实实现换 FFmpeg 或外部服务，接口不变。
+- 配置 `geo.video.provider`（默认 `stub`）、`GEO_VIDEO_POLL_INTERVAL_MS`、`GEO_VIDEO_LEASE_SECONDS`。
+
+### 接口与执行
+
+- `mix` 包 6 个类：[VideoMixTaskService](../backend/src/main/java/cn/itence/geo/mix/VideoMixTaskService.java)（校验、预占、补跑）、`VideoMixTaskController`、`VideoMixTaskProcessor`（下载素材 → 合成 → 上传）、`VideoMixPersistence`（入库、派生排队、结算）、`VideoMixWorker`（仅 worker profile，单轮 1 条）、`VideoMixTaskRepository`。
+- 接口：`POST /api/v1/video-mix-tasks`（`projectId`、`title`、`script`、`subtitleEnabled`、`durationSeconds` 3～60、`spec`、`clipAssetIds` 1～10、可选 `groupId`）、`GET /video-mix-tasks?projectId=&limit=`、`GET /{id}`、`POST /{id}/retry`。
+- 素材必须是同项目 `READY` 视频，图片素材 400、跨项目 404；产物来源 `MIX` 入素材库并自动排队派生封面帧。
+
+### 管理端
+
+- 新增 [VideoMixView](../frontend/src/views/VideoMixView.vue) 与 [api/videoMix.ts](../frontend/src/api/videoMix.ts)：标题、脚本、时长、规格、字幕开关、素材多选（显示每段时长）、输出分组；结果区显示状态、预占与结算、封面帧（派生就绪后出现）、播放/下载、失败补跑；最近 20 条记录，进行中每 4 秒刷新。
+- 菜单「私信与视频混剪 › 快速成片」从 `/roadmap/video-mix` 换成 `/video-mix`，占位路由随 `roadmapEntries` 清空。
+
+### 验证
+
+- 新增 [VideoMixIntegrationTest](../backend/src/test/java/cn/itence/geo/mix/VideoMixIntegrationTest.java) 3 项：两段素材合成（产物 `video/mp4` 320×320、按次结算 20、钱包 80/0）、图片素材与跨项目素材拒绝、时长越界拒绝。测试素材与产物都是真实 MP4（测试内用 jcodec 生成，不塞二进制夹具）。
+- 后端全量 217 项通过；前端 `vue-tsc` 与 `vite build` 通过；服务已重启，`geo_matrix` 迁移到 V27。
+
+## 2026-12-10 · B5-1：智能体中心（V26）
+
+补齐「提示词与智能体」下的智能体中心。按复刻方案的实测范围，本轮只做**目录与系统提示词**：分类、名称、描述、提示词与常用资料。聊天能力依赖可用模型与平台权限，等确认后再接，不先放一个连不上模型的对话框。
+
+### 数据（V26）
+
+- `agent_definition`：项目内名称唯一；`category` 用于分组与筛选；`system_prompt` 最多 2000 字；`knowledge_base_ids` 存逗号分隔的知识库 ID（最多 5 个）；`status` 取 `ACTIVE`／`ARCHIVED`。
+- 归档不删除记录，`GET /agents` 默认只返回 `ACTIVE`，带 `status=ARCHIVED` 才看归档项。
+
+### 接口
+
+- `POST /api/v1/agents`（`projectId`、`name`、`category`、`description`、`systemPrompt`、`knowledgeBaseIds`）→ 201；同名 409。
+- `GET /api/v1/agents?projectId=&category=&keyword=&status=`：按分类精确、名称模糊、状态过滤；`GET /agents/categories` 返回已有分类（筛选与输入建议）。
+- `GET /agents/{id}`、`PATCH /agents/{id}`（改名称／分类／描述／提示词／关联库，或 `archive` 归档与恢复）。
+- 关联知识库必须是同项目的 `ACTIVE` 库，跨项目返回 404；列表类接口走 `requireViewable`，改写类走 `requirePlanEditor`。
+
+### 管理端
+
+- 新增 [AgentsView](../frontend/src/views/AgentsView.vue) 与 [api/agents.ts](../frontend/src/api/agents.ts)：按分类分组的卡片网格（名称、描述、提示词三行预览、常用资料标签）、名称搜索（300ms 防抖）、"含已归档"开关、新建与编辑对话框（分类可 `allow-create` 直接输入新分类）、归档与恢复。
+- 菜单「提示词与智能体 › 智能体中心」从 `/roadmap/agents` 换成 `/agents`。
+
+### 验证
+
+- 新增 [AgentIntegrationTest](../backend/src/test/java/cn/itence/geo/agent/AgentIntegrationTest.java) 3 项：建目录与分类／关键词检索和归档、同名 409 与跨项目知识库 404、空白提示词 400。
+- 后端全量 214 项通过；前端 `vue-tsc` 与 `vite build` 通过；服务已重启，`geo_matrix` 迁移到 V26。
+
+## 2026-12-10 · B4：私信聚合与自动回复（V25）
+
+按[导航功能缺口盘点](./导航功能缺口盘点.md)的 B4 批次补齐「私信与视频混剪」下的两个入口。读取与回复被拆成两项独立能力：适配器只有显式声明能力位，接口才开放，界面据此隐藏入口——与原站「网页端暂不支持回复」的口径一致，不把不可用的操作画成可点。
+
+### 渠道能力位
+
+- [ChannelAdapter](../backend/src/main/java/cn/itence/geo/channel/ChannelAdapter.java) 新增 `Capability`（`MESSAGE_READ`／`MESSAGE_REPLY`）、`supports(Capability)` 与私信端口 `fetchMessages`／`reply`；默认实现直接抛 `CHANNEL_CAPABILITY_UNAVAILABLE`，真实适配必须显式声明。
+- `StubChannelAdapter` 同时开放两项能力：同步返回一条固定消息（验证重复拉取去重）与一条随机消息；回复返回稳定的 `stub-out-*` 消息号。`DouyinChannelAdapter` 不声明能力，走默认拒绝，避免把未验证的平台能力画成可用。
+- `ErrorCode` 新增 `CHANNEL_CAPABILITY_UNAVAILABLE`（409）。
+
+### 数据（V25）
+
+- `channel_message`：私信正文与状态，`(account_id, external_message_id)` 唯一，重复同步直接跳过；`read_at`／`replied_at` 分别记录已读与回复。
+- `channel_message_sync`：每账号一条游标与最近错误。
+- `auto_reply_rule`：`KEYWORD`／`DEFAULT`，`account_id` 为空表示项目级，`priority` 决定同层匹配顺序。
+- `auto_reply_log`：`message_id` 唯一，保证一条消息只自动回一次。
+- 踩坑记录：`cursor` 是 MySQL 保留字，同步游标列改名 `sync_cursor`；测试库需清理失败迁移记录后重跑。
+
+### 接口与服务
+
+- `delivery` 包新增 [DeliveryService](../backend/src/main/java/cn/itence/geo/delivery/DeliveryService.java)（同步、列表、已读、人工回复、规则 CRUD、能力查询）、[DeliveryController](../backend/src/main/java/cn/itence/geo/delivery/DeliveryController.java)、[AutoReplyProcessor](../backend/src/main/java/cn/itence/geo/delivery/AutoReplyProcessor.java)（规则匹配与发送）、[AutoReplyWorker](../backend/src/main/java/cn/itence/geo/delivery/AutoReplyWorker.java)（仅 worker profile）与 `DeliveryRepository`。
+- 接口：`GET /channel-messages/capabilities`、`GET /channel-messages`、`POST /channel-messages/sync`、`POST /channel-messages/{id}/read`、`POST /channel-messages/{id}/replies`；`GET|POST /auto-reply-rules`、`PATCH|DELETE /auto-reply-rules/{id}`、`GET /auto-reply-logs`。
+- 匹配顺序：账号专属规则优先于项目级，同层按 `priority` 升序；关键词命中优先于默认回复。人工先回复过的消息不会再被自动回复（共用 `replied_at`）。
+
+### 管理端
+
+- 新增 [MessagesView](../frontend/src/views/MessagesView.vue)：账号能力卡片（读取／回复是否开放、未读数、最近同步与错误）、账号与未读筛选、同步按钮（仅能力开放时出现）、消息表（展开看全文、标记已读、直接回复）。
+- 新增 [AutoReplyView](../frontend/src/views/AutoReplyView.vue)：规则表（匹配方式、关键词、文案、账号范围、优先级、启用开关）、新建与编辑对话框、最近回复记录（已回复／失败／跳过与原因）。
+- 菜单「私信与视频混剪 › 私信聚合」与「自动回复」从 `/roadmap/*` 换成 `/messages` 与 `/auto-reply`。
+
+### 验证
+
+- 新增 [DeliveryIntegrationTest](../backend/src/test/java/cn/itence/geo/delivery/DeliveryIntegrationTest.java) 3 项：能力位与同步去重（两次同步 fetched 2／stored 2 与 1）、已读与人工回复（生成 OUT 消息）、自动回复关键词命中且只回一次、跨项目账号 404 与关键词规则校验。
+- 后端全量 211 项通过（真实 MySQL 8.0.35 + S3）；前端 `vue-tsc` 与 `vite build` 通过；服务已重启，`geo_matrix` 迁移到 V25。
+
+## 2026-12-10 · B3：智能制图（V24）
+
+按[导航功能缺口盘点](./导航功能缺口盘点.md)的 B3 批次补齐「智能制图」：按标题分类取标题、用知识库补 GEO 短文、再套版本化模板批量出图。B2 的分类维度正是这块的前置，至此「GEO/SEO 优化 → 智能制图 → 素材库」连成闭环。
+
+### 数据与队列（V24）
+
+- 新增 V24 `smart_image_task`：单表既做业务记录又做队列（`attempts`、`available_at`、`lease_until`、`last_error`）；`titles_json` 冻结提交时的标题列表，`template_id` 与 `article_length` 一并冻结，避免排期中改标题或改模板影响已提交批次。
+- `graphics` 包新增 [SmartImageTaskService](../backend/src/main/java/cn/itence/geo/graphics/SmartImageTaskService.java)（校验、预占、补跑）、[SmartImageTaskController](../backend/src/main/java/cn/itence/geo/graphics/SmartImageTaskController.java)、[SmartImageTaskProcessor](../backend/src/main/java/cn/itence/geo/graphics/SmartImageTaskProcessor.java)（短文 + 渲染）、[SmartImagePersistence](../backend/src/main/java/cn/itence/geo/graphics/SmartImagePersistence.java)（短文入库、结算与状态）、[SmartImageWorker](../backend/src/main/java/cn/itence/geo/graphics/SmartImageWorker.java)（仅 worker profile）与 `SmartImageTaskRepository`。
+- 接口：`POST /api/v1/smart-image-tasks`（`projectId`、`titleCategory`、`templateId`、可选 `knowledgeBaseId`、`articleLength` 100～600、`count` 1～10、可选 `groupId`）、`GET /smart-image-tasks?projectId=&limit=`、`GET /smart-image-tasks/{id}`、`POST /smart-image-tasks/{id}/retry`。
+- 提交校验：模板须 ACTIVE 且属于该项目；知识库留空用项目默认库；分类下没有 ACTIVE 标题时返回 400 并提示先归类。
+
+### 执行与账务
+
+- 短文按冻结标题逐条生成，`TextModel` 收到「围绕标题「…」撰写 GEO 短文」提示（替身忽略提示但按序号稳定）；短文入 `text_resource`（`kind=DESCRIPTION`、`category=标题分类`、来源 `AI`），任务号 + 序号唯一，补跑不重复生成。
+- 渲染走 [ImageTemplateService](../backend/src/main/java/cn/itence/geo/graphics/ImageTemplateService.java) 新增的 `renderForTask`：Worker 没有登录身份，按任务冻结的租户、项目与模板渲染；产物写 `media_asset`（来源 `TEMPLATE`、`creation_job_id` = 任务号、`output_no` = 序号）并排队派生。公开的 `render` 接口改为复用同一 `store` 实现，两条路径入库口径一致。
+- 算粒只按短文计（DESCRIPTION 单价），模板渲染是本机合并不计费；每次尝试按新增短文数结算、其余退回，业务键带尝试序号，重复完成不重复扣费。
+- 状态：出图数与标题数一致为 `SUCCEEDED`，部分为 `PARTIAL`，全失败为 `FAILED`；补跑只为缺失序号重新预占。
+
+### 管理端
+
+- 新增 [SmartImageView](../frontend/src/views/SmartImageView.vue) 与 [api/smartImage.ts](../frontend/src/api/smartImage.ts)：表单选标题分类、模板、知识库、短文长度、张数与输出分组；结果区显示进度、预占与结算、成品网格与本批 GEO 短文；最近 20 条记录可补跑，进行中每 4 秒刷新。
+- 菜单「AI 图片与制图 › 智能制图」从 `/roadmap/smart-image` 换成 `/smart-images`，占位路由随 `roadmapEntries` 自动消失。
+
+### 验证
+
+- 新增 [SmartImageIntegrationTest](../backend/src/test/java/cn/itence/geo/graphics/SmartImageIntegrationTest.java) 4 项：端到端（2 张、短文入描述资源并带分类、结算 4 算粒、钱包 96/0、素材来源 `TEMPLATE`）、分类无标题拒绝、模板归档拒绝、已完成任务补跑拒绝。
+- 后端全量 208 项通过（真实 MySQL 8.0.35 + S3）；前端 `vue-tsc` 与 `vite build` 通过；服务已重启，`geo_matrix` 迁移到 V24。
+
+## 2026-12-10 · B2：文本资源分类、素材批量下载与授权到期提醒（V23）
+
+按[导航功能缺口盘点](./导航功能缺口盘点.md)的 B2 批次推进：文本资源补上业务分类（智能制图的前置条件），素材库补批量打包下载，矩阵账号把已有的授权到期数据做成页面内联提醒。不新增第三方依赖，也不改用既有接口语义。
+
+### 文本资源分类（G03，V23）
+
+- V23 给 `text_resource` 加 `category`（≤64 字、可空）与 `(tenant_id, project_id, kind, category, status)` 索引；历史数据与 AI 产物默认未归类。
+- 接口：`GET /text-resources` 增加 `category` 过滤；新增 `GET /text-resources/categories` 返回已有分类（按项目与类型去重）；新增 `PATCH /text-resources/{id}/category` 归类（传空串即清除）；`POST /text-resources` 接受 `category`。归类限项目运营或租户管理员。
+- 分类只影响维护视角：组稿与发布仍按分组取内容，[PublishMaterialGroups](../backend/src/main/java/cn/itence/geo/publishing/PublishMaterialGroups.java) 显式传 `category = null`。
+- 管理端 [TextResourcesView](../frontend/src/views/TextResourcesView.vue)：加分类筛选、表格「分类」列、行内「归类」抽屉式对话框，新建时可直接输入新分类（`allow-create`）。
+
+### 素材批量下载（G04）
+
+- 新增 `POST /api/v1/media-assets/batch-download`：先校验归属、状态（`READY`／`ARCHIVED`）与总量（最多 50 个、合计 ≤300MB），再流式写 ZIP；条目按选择顺序编号 `media/01-原名.png`，扩展名以入库实际类型为准，未知类型回退文件名后缀。
+- [MediaService](../backend/src/main/java/cn/itence/geo/media/MediaService.java) 拆成 `prepareBatchDownload`（校验与清单）与 `writeBatch`（写流），先校验后打包，避免写到一半才发现素材不可访问。
+- 管理端素材库在「批量重算派生」旁加「批量下载（N）」，复用 `requestZip` 走 Blob 下载。
+
+### 授权到期提醒（G05 部分）
+
+- 矩阵账号页按与 `GET /monitoring/notifications` 一致的等级口径计算提醒：已撤销、非 `ACTIVE` 一律列入；生效中的只在到期日落入 7 天窗口时列入。页面顶部提示需要处理的账号，表格「授权」列加剩余天数标签（今天到期／剩 N 天／已过期）。
+- 代理配置与私信入口不在本轮范围，跟随 G06 一并开放。
+
+### 验证
+
+- 新增 [TextResourceCategoryIntegrationTest](../backend/src/test/java/cn/itence/geo/creation/TextResourceCategoryIntegrationTest.java) 2 项（分类存取、筛选、归类与清除；超长拒绝）与 [MediaBatchDownloadIntegrationTest](../backend/src/test/java/cn/itence/geo/media/MediaBatchDownloadIntegrationTest.java) 2 项（ZIP 条目与命名、空选择与跨项目拒绝）。
+- 后端全量 204 项通过（真实 MySQL 8.0.35 + S3）；前端 `vue-tsc` 与 `vite build` 通过；本机 API 与 Worker 已重启，`geo_matrix` 迁移到 V23。
+
+## 2026-12-10 · AI 图片创作（P1 补齐，V22）
+
+补齐 P1 唯一没有实现页面的菜单入口「AI 图片创作」。此前图片生成只是「AI 一键创作」的 IMAGE 子任务，必须绑定知识库、品牌名与业务词，做不了独立的文生图与图生图。本轮新增独立请求与队列，算粒计价与素材入库口径与创作保持一致。
+
+### 数据与接口（V22）
+
+- 新增 V22 `image_generation` 与 `image_generation_job`：请求保存提示词、反向提示词、规格、张数、分组、参考图与算粒预占；任务单请求一条，带 `attempts`、`available_at` 与 `lease_until`，租约过期可被其他 Worker 收回。
+- `cn.itence.geo.creation` 下新增 [ImageGenerationService](../backend/src/main/java/cn/itence/geo/creation/ImageGenerationService.java)（校验、预占、补跑）、[ImageGenerationController](../backend/src/main/java/cn/itence/geo/creation/ImageGenerationController.java)、[ImageGenerationProcessor](../backend/src/main/java/cn/itence/geo/creation/ImageGenerationProcessor.java)（出图与上传）、[ImageGenerationPersistence](../backend/src/main/java/cn/itence/geo/creation/ImageGenerationPersistence.java)（入库、结算、退回）；[ImageGenerationWorker](../backend/src/main/java/cn/itence/geo/creation/ImageGenerationWorker.java) 只在 `worker` profile 轮询，`FOR UPDATE SKIP LOCKED` 认领。
+- 接口：`POST /api/v1/image-generations`（`projectId`、`prompt`、`negativePrompt`、`spec`、`mode=TEXT2IMG|IMG2IMG`、`count` 1～10、`referenceAssetIds` ≤3、`groupId`）、`GET /image-generations?projectId=&limit=`、`GET /image-generations/{id}`、`POST /image-generations/{id}/retry`。
+- 校验：提示词 1～1000 字；规格 `宽x高` 且边长 200～2048；图生图必须带 1～3 张同项目 READY 图片素材，文生图不接受参考图；分组必须属于该项目；余额不足返回 `GRANULE_INSUFFICIENT`。
+
+### 出图与账务
+
+- [ImageModel](../backend/src/main/java/cn/itence/geo/creation/ImageModel.java) 增加带参考图的重载（默认实现忽略参考图）；`StubImageModel` 有参考图时按 cover 缩放铺满画布再叠加纹理并留白边，图生图在本地也能产出可辨识成品；解码失败的参考图回退渐变，不阻断整批。
+- 产物写 `media_asset`（来源 `AI`，`creation_job_id` 为图片任务号，`output_no` 唯一），未指定分组时按请求号自动建「AI 图片-xxxxxxxx」分组并排队派生。
+- 账务按尝试记账：提交时按张预占；每次完成按新增张数结算、其余退回；失败整笔退回；补跑只重新预占缺失张数。业务键带尝试序号，重复完成不会重复扣费。
+
+### 管理端
+
+- 新增 [AiImageView.vue](../frontend/src/views/AiImageView.vue) 与 [api/imageGeneration.ts](../frontend/src/api/imageGeneration.ts)：左表单（提示词、反向提示词、文生图/图生图、规格预设、张数、分组、参考图多选）、右结果（状态、已入库张数、预占与结算、成品网格缩略图），下方最近 20 条提交记录与补跑；有进行中任务时每 3 秒自动刷新。
+- 菜单「AI 图片与制图 › AI 图片创作」从 `/roadmap/ai-image` 换成 `/ai-image`，占位路由随 `roadmapEntries` 自动消失。
+
+### 验证
+
+- 新增 [ImageGenerationIntegrationTest](../backend/src/test/java/cn/itence/geo/creation/ImageGenerationIntegrationTest.java) 5 项：文生图端到端（2 张 512×512、结算 20、钱包 80/0、产物来源 AI 且已分组）、图生图参考图校验、张数与跨项目分组校验、余额不足、失败补跑不重复扣费。
+- 后端全量 200 项测试通过（真实 MySQL 8.0.35 + S3 兼容存储）；前端 `vue-tsc` 与 `vite build` 通过。
+
+## 2026-12-10 · 导航缺口盘点与运行监控入口
+
+按导航逐条核对菜单落点与后端端点，把"接口已交付、导航没有入口"的监控能力接出来；同时把剩余缺口的范围、依赖与施工顺序写成 [导航功能缺口盘点](./导航功能缺口盘点.md)。本轮只动前端，不改数据库与接口。
+
+### 运行监控（G09，新增菜单）
+
+- 平台管理新增"运行监控"入口（`/monitoring`，`adminOnly`，路由守卫按租户管理员拦截），页面 [MonitoringView](../frontend/src/views/MonitoringView.vue) 直接消费既有 `GET /api/v1/monitoring`，不新增后端代码。
+- 指标区：到期未执行（`queueBacklog`）、最老延迟（按秒格式化为分/时）、待确认与待人工、阻塞、尝试失败率、已发布数。
+- 分区：发布项状态分布（状态中文映射，未知状态回落原值）、创作子任务（总数/待处理/失败/失败率，附"待处理不为 0 说明 Worker 未启动"的判读提示）、素材派生队列（含最老等待）、渠道回调事件（总数/已归并/待归并）、账号与算粒、恢复累计。
+- 恢复演练：`POST /api/v1/monitoring/recovery/drill`，二次确认后执行，回显释放租约、超时转待确认、重排队、回调归并、剩余与尝试计数修复六项数量，完成后自动刷新指标。
+- 账务核验：`GET /api/v1/monitoring/recovery/verify`，只读，展示钱包与重算余额、流水条数、已确认作品数与尝试计数不一致项；不一致时给出警告而不是静默通过。
+- 非管理员只读：演练按钮禁用，核验可用；未选项目时整页显示空状态，不发请求。
+
+### 盘点结论（写入文档，未在本轮实现）
+
+- 28 个菜单叶子中 22 个有真实页面，6 个仍是 `/roadmap/*` 占位：智能体中心、AI 图片创作、智能制图、私信聚合、自动回复、快速成片。
+- P1 只差"AI 图片创作"独立入口：`IMAGE` 子任务、`StubImageModel`、算粒按张计价、产物入素材库均已具备，缺的是不依赖知识库的提交入口与图生图/参考图入参。
+- P3 五项中没有一项有数据库表；`delivery` 包只有 `package-info.java`。
+- 另有 3 处页面内功能点缺口：文本资源无分类维度（阻塞智能制图）、素材库无批量下载、矩阵账号无通知/代理/私信入口。
+
 ## 2026-12-09 · ST-03 收尾（CI 与分支策略）、素材分页与派生队列
 
 本轮把计划里不依赖平台凭据的待办往前推：ST-03 剩下的 CI 与分支策略落地；素材库补上游标分页；素材派生（缩略图、压缩版、视频封面帧）从上传响应里挪进 Worker 队列，批量重算也只排队。不引入 Docker，不新增第三方依赖。

@@ -34,34 +34,63 @@ public class TextResourceService {
         this.audit = audit;
     }
 
-    public record ResourceResponse(String id, String projectId, String groupId, String kind, String content,
-                                   String source, String creationJobId, Integer outputNo, String status,
-                                   Instant createdAt) {
+    public record ResourceResponse(String id, String projectId, String groupId, String kind, String category,
+                                   String content, String source, String creationJobId, Integer outputNo,
+                                   String status, Instant createdAt) {
     }
 
     public record GroupResponse(String id, String projectId, String kind, String name, Instant createdAt) {
     }
 
     public List<ResourceResponse> list(AuthenticatedOperator operator, String projectId, String kind,
-                                       String groupId, String source, String status) {
+                                       String category, String groupId, String source, String status) {
         ClientProject project = guard.requireViewable(operator, projectId);
         String normalizedKind = kind == null || kind.isBlank() ? null : requireKind(kind);
+        String normalizedCategory = normalizeCategory(category);
         String normalizedSource = source == null || source.isBlank() ? null : source.trim().toUpperCase();
         if (normalizedSource != null && !List.of("AI", "MANUAL").contains(normalizedSource)) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "来源取值不受支持: " + source);
         }
         String normalizedStatus = status == null || status.isBlank() ? "ACTIVE" : status.trim().toUpperCase();
-        return repository.list(operator.tenantId(), project.id(), normalizedKind, groupId, normalizedSource,
-                        normalizedStatus).stream()
+        return repository.list(operator.tenantId(), project.id(), normalizedKind, normalizedCategory, groupId,
+                        normalizedSource, normalizedStatus).stream()
                 .map(TextResourceService::toResponse)
                 .collect(Collectors.toList());
     }
 
+    /** 已有分类：筛选与归类下拉的数据来源。 */
+    public List<String> listCategories(AuthenticatedOperator operator, String projectId, String kind) {
+        ClientProject project = guard.requireViewable(operator, projectId);
+        String normalizedKind = kind == null || kind.isBlank() ? null : requireKind(kind);
+        return repository.listCategories(operator.tenantId(), project.id(), normalizedKind);
+    }
+
+    @Transactional
+    public ResourceResponse updateCategory(AuthenticatedOperator operator, String resourceId, String category) {
+        TextResource resource = repository.findById(resourceId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_ACCESSIBLE, null));
+        if (!resource.tenantId().equals(operator.tenantId())) {
+            throw new BusinessException(ErrorCode.RESOURCE_NOT_ACCESSIBLE, null);
+        }
+        guard.requirePlanEditor(operator, resource.projectId());
+        String normalized = normalizeCategory(category);
+        repository.updateCategory(resource.id(), normalized);
+        audit.record(new AuditRecorder.AuditEntry(operator.tenantId(), operator.memberId(), "text.categorized",
+                "text_resource", resource.id(), null, Map.of("kind", resource.kind(),
+                        "category", normalized == null ? "" : normalized)));
+        TextResource saved = new TextResource(resource.id(), resource.tenantId(), resource.projectId(),
+                resource.groupId(), resource.kind(), normalized, resource.content(), resource.source(),
+                resource.creationJobId(), resource.outputNo(), resource.status(), resource.createdBy(),
+                resource.createdAt(), Instant.now());
+        return toResponse(saved);
+    }
+
     @Transactional
     public ResourceResponse createManual(AuthenticatedOperator operator, String projectId, String kind,
-                                         String content, String groupId) {
+                                         String content, String groupId, String category) {
         ClientProject project = guard.requirePlanEditor(operator, projectId);
         String normalizedKind = requireKind(kind);
+        String normalizedCategory = normalizeCategory(category);
         String trimmed = requireContent(normalizedKind, content);
         String resolvedGroupId = null;
         if (groupId != null && !groupId.isBlank()) {
@@ -73,11 +102,12 @@ public class TextResourceService {
             resolvedGroupId = group.id();
         }
         TextResource resource = new TextResource(UUID.randomUUID().toString(), operator.tenantId(), project.id(),
-                resolvedGroupId, normalizedKind, trimmed, "MANUAL", null, null, "ACTIVE", operator.memberId(),
-                Instant.now(), null);
+                resolvedGroupId, normalizedKind, normalizedCategory, trimmed, "MANUAL", null, null, "ACTIVE",
+                operator.memberId(), Instant.now(), null);
         repository.insert(resource);
         audit.record(new AuditRecorder.AuditEntry(operator.tenantId(), operator.memberId(), "text.created",
-                "text_resource", resource.id(), null, Map.of("kind", normalizedKind, "length", trimmed.length())));
+                "text_resource", resource.id(), null, Map.of("kind", normalizedKind, "length", trimmed.length(),
+                        "category", normalizedCategory == null ? "" : normalizedCategory)));
         return toResponse(resource);
     }
 
@@ -93,8 +123,8 @@ public class TextResourceService {
         audit.record(new AuditRecorder.AuditEntry(operator.tenantId(), operator.memberId(), "text.archived",
                 "text_resource", resourceId, null, Map.of("kind", resource.kind())));
         return new ResourceResponse(resource.id(), resource.projectId(), resource.groupId(), resource.kind(),
-                resource.content(), resource.source(), resource.creationJobId(), resource.outputNo(), "ARCHIVED",
-                resource.createdAt());
+                resource.category(), resource.content(), resource.source(), resource.creationJobId(),
+                resource.outputNo(), "ARCHIVED", resource.createdAt());
     }
 
     public List<GroupResponse> listGroups(AuthenticatedOperator operator, String projectId, String kind) {
@@ -169,9 +199,24 @@ public class TextResourceService {
         return trimmed;
     }
 
+    /** 分类可留空；空串归一为 null，避免出现「有分类但内容为空」的筛选项。 */
+    static String normalizeCategory(String category) {
+        if (category == null) {
+            return null;
+        }
+        String trimmed = category.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if (trimmed.length() > 64) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "分类最长 64 个字符");
+        }
+        return trimmed;
+    }
+
     private static ResourceResponse toResponse(TextResource resource) {
         return new ResourceResponse(resource.id(), resource.projectId(), resource.groupId(), resource.kind(),
-                resource.content(), resource.source(), resource.creationJobId(), resource.outputNo(),
-                resource.status(), resource.createdAt());
+                resource.category(), resource.content(), resource.source(), resource.creationJobId(),
+                resource.outputNo(), resource.status(), resource.createdAt());
     }
 }

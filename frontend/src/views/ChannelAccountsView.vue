@@ -84,6 +84,75 @@ function formatExpiry(value: string | null): string {
   return `到期 ${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
+/** 授权到期提醒窗口：与监控通知接口的默认 authWarningDays 保持一致。 */
+const EXPIRY_WARNING_DAYS = 7
+
+interface ExpiryAlert {
+  account: Account
+  level: 'revoked' | 'expired' | 'expiring'
+  days: number | null
+}
+
+/**
+ * 需要处理的授权：已撤销、已失效一律列入；生效中的只在到期日落入预警窗口时列入。
+ * 口径与 GET /monitoring/notifications 的账号提醒一致。
+ */
+const expiryAlerts = computed<ExpiryAlert[]>(() => {
+  const now = Date.now()
+  const alerts: ExpiryAlert[] = []
+  for (const account of accounts.value) {
+    if (account.authStatus === 'REVOKED') {
+      alerts.push({ account, level: 'revoked', days: null })
+      continue
+    }
+    if (account.authStatus !== 'ACTIVE') {
+      alerts.push({ account, level: 'expired', days: null })
+      continue
+    }
+    if (!account.authExpiresAt) continue
+    const expiresAt = new Date(account.authExpiresAt).getTime()
+    if (Number.isNaN(expiresAt)) continue
+    const days = Math.ceil((expiresAt - now) / 86_400_000)
+    if (days < 0) {
+      alerts.push({ account, level: 'expired', days })
+    } else if (days <= EXPIRY_WARNING_DAYS) {
+      alerts.push({ account, level: 'expiring', days })
+    }
+  }
+  return alerts
+})
+
+const expirySummary = computed(() => expiryAlerts.value
+  .slice(0, 4)
+  .map((alert) => `${alert.account.displayName}（${alertText(alert)}）`)
+  .join('、') + (expiryAlerts.value.length > 4 ? ` 等 ${expiryAlerts.value.length} 个` : ''))
+
+function alertText(alert: ExpiryAlert): string {
+  if (alert.level === 'revoked') return '已撤销'
+  if (alert.level === 'expired') return '已失效'
+  return alert.days === 0 ? '今天到期' : `${alert.days} 天后到期`
+}
+
+/** 表格里的剩余天数提示：只对持有官方令牌的授权账号展示。 */
+function remainingHint(account: Account): string {
+  if (!account.authExpiresAt) return ''
+  const expiresAt = new Date(account.authExpiresAt).getTime()
+  if (Number.isNaN(expiresAt)) return ''
+  const days = Math.ceil((expiresAt - Date.now()) / 86_400_000)
+  if (days < 0) return '已过期'
+  if (days === 0) return '今天到期'
+  return `剩 ${days} 天`
+}
+
+function remainingType(account: Account): 'danger' | 'warning' | 'info' {
+  if (!account.authExpiresAt) return 'info'
+  const expiresAt = new Date(account.authExpiresAt).getTime()
+  if (Number.isNaN(expiresAt)) return 'info'
+  const days = Math.ceil((expiresAt - Date.now()) / 86_400_000)
+  if (days < 0) return 'danger'
+  return days <= EXPIRY_WARNING_DAYS ? 'warning' : 'info'
+}
+
 const dialogTitle = computed(() => (editing.value ? `编辑账号《${editing.value.displayName}》` : '登记发布账号'))
 
 function errorMessage(error: unknown): string {
@@ -350,7 +419,11 @@ onMounted(refresh)
 
   <el-alert v-if="!currentProject" type="warning" :closable="false" show-icon title="尚未选择客户项目" />
 
-  <section v-else class="data-panel">
+  <el-alert v-if="currentProject && expiryAlerts.length" type="warning" :closable="false" show-icon
+    style="margin-bottom: 12px"
+    :title="`${expiryAlerts.length} 个账号的授权需要处理`" :description="expirySummary" />
+
+  <section v-if="currentProject" class="data-panel">
     <el-table :data="accounts" v-loading="loading" stripe empty-text="该项目还没有登记账号">
       <el-table-column label="账号" min-width="240">
         <template #default="{ row }">
@@ -366,6 +439,8 @@ onMounted(refresh)
           <div v-if="row.authProvider" class="cell-sub">
             {{ row.authProvider }} · {{ formatExpiry(row.authExpiresAt) }}
           </div>
+          <el-tag v-if="row.authProvider && remainingHint(row)" size="small" effect="plain"
+            style="margin-top: 4px" :type="remainingType(row)">{{ remainingHint(row) }}</el-tag>
         </template>
       </el-table-column>
       <el-table-column label="发布开关" width="110">

@@ -27,7 +27,16 @@ public final class DbCleaner {
         jdbc.update("DELETE FROM quota_bucket");
         jdbc.update("DELETE FROM account_group_member");
         jdbc.update("DELETE FROM account_group");
+        jdbc.update("DELETE FROM auto_reply_log");
+        jdbc.update("DELETE FROM auto_reply_rule");
+        jdbc.update("DELETE FROM channel_message_sync");
+        jdbc.update("DELETE FROM channel_message");
         jdbc.update("DELETE FROM channel_account");
+        jdbc.update("DELETE FROM video_mix_task");
+        jdbc.update("DELETE FROM agent_definition");
+        jdbc.update("DELETE FROM smart_image_task");
+        jdbc.update("DELETE FROM image_generation_job");
+        jdbc.update("DELETE FROM image_generation");
         jdbc.update("DELETE FROM creation_job");
         jdbc.update("DELETE FROM creation_request");
         jdbc.update("DELETE FROM text_resource");

@@ -21,12 +21,12 @@ public class TextResourceRepository {
     }
 
     public void insert(TextResource resource) {
-        jdbc.update("INSERT INTO text_resource (id, tenant_id, project_id, group_id, kind, content, source, "
-                        + "creation_job_id, output_no, status, created_by, created_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        jdbc.update("INSERT INTO text_resource (id, tenant_id, project_id, group_id, kind, category, content, "
+                        + "source, creation_job_id, output_no, status, created_by, created_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 resource.id(), resource.tenantId(), resource.projectId(), resource.groupId(), resource.kind(),
-                resource.content(), resource.source(), resource.creationJobId(), resource.outputNo(),
-                resource.status(), resource.createdBy(), Timestamp.from(resource.createdAt()));
+                resource.category(), resource.content(), resource.source(), resource.creationJobId(),
+                resource.outputNo(), resource.status(), resource.createdBy(), Timestamp.from(resource.createdAt()));
     }
 
     public Optional<TextResource> findById(String id) {
@@ -34,13 +34,17 @@ public class TextResourceRepository {
         return rows.stream().findFirst();
     }
 
-    public List<TextResource> list(String tenantId, String projectId, String kind, String groupId,
+    public List<TextResource> list(String tenantId, String projectId, String kind, String category, String groupId,
                                    String source, String status) {
         StringBuilder sql = new StringBuilder(selectSql()).append(" WHERE tenant_id = ? AND project_id = ?");
         List<Object> args = new ArrayList<>(List.of(tenantId, projectId));
         if (kind != null) {
             sql.append(" AND kind = ?");
             args.add(kind);
+        }
+        if (category != null) {
+            sql.append(" AND category = ?");
+            args.add(category);
         }
         if (groupId != null) {
             sql.append(" AND group_id = ?");
@@ -58,9 +62,39 @@ public class TextResourceRepository {
         return jdbc.query(sql.toString(), mapper(), args.toArray());
     }
 
+    /** 智能制图取标题：按分类取 ACTIVE 标题，顺序稳定便于冻结。 */
+    public List<TextResource> pickTitles(String tenantId, String projectId, String category, int limit) {
+        return jdbc.query(selectSql() + " WHERE tenant_id = ? AND project_id = ? AND kind = 'TITLE' "
+                        + "AND category = ? AND status = 'ACTIVE' ORDER BY created_at, id LIMIT ?",
+                mapper(), tenantId, projectId, category, limit);
+    }
+
+    /** 按来源任务读产物：智能制图的短文用任务号 + 序号入库。 */
+    public List<TextResource> listByCreationJob(String jobId) {
+        return jdbc.query(selectSql() + " WHERE creation_job_id = ? ORDER BY output_no", mapper(), jobId);
+    }
+
     public List<Integer> outputNumbers(String jobId) {
         return jdbc.query("SELECT output_no FROM text_resource WHERE creation_job_id = ? ORDER BY output_no",
                 (rs, rowNum) -> rs.getInt(1), jobId);
+    }
+
+    /** 已有分类：按项目与类型去重，页面筛选与归类下拉直接用。 */
+    public List<String> listCategories(String tenantId, String projectId, String kind) {
+        StringBuilder sql = new StringBuilder("SELECT DISTINCT category FROM text_resource "
+                + "WHERE tenant_id = ? AND project_id = ? AND category IS NOT NULL AND category <> ''");
+        List<Object> args = new ArrayList<>(List.of(tenantId, projectId));
+        if (kind != null) {
+            sql.append(" AND kind = ?");
+            args.add(kind);
+        }
+        sql.append(" ORDER BY category");
+        return jdbc.query(sql.toString(), (rs, rowNum) -> rs.getString(1), args.toArray());
+    }
+
+    public void updateCategory(String id, String category) {
+        jdbc.update("UPDATE text_resource SET category = ?, updated_at = ? WHERE id = ?",
+                category, Timestamp.from(Instant.now()), id);
     }
 
     public void archive(String id) {
@@ -102,16 +136,16 @@ public class TextResourceRepository {
     }
 
     private String selectSql() {
-        return "SELECT id, tenant_id, project_id, group_id, kind, content, source, creation_job_id, output_no, "
-                + "status, created_by, created_at, updated_at FROM text_resource";
+        return "SELECT id, tenant_id, project_id, group_id, kind, category, content, source, creation_job_id, "
+                + "output_no, status, created_by, created_at, updated_at FROM text_resource";
     }
 
     private RowMapper<TextResource> mapper() {
         return (rs, rowNum) -> new TextResource(rs.getString(1), rs.getString(2), rs.getString(3),
                 rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8),
-                rs.getObject(9, Integer.class), rs.getString(10), rs.getString(11),
-                rs.getTimestamp(12).toInstant(),
-                rs.getTimestamp(13) == null ? null : rs.getTimestamp(13).toInstant());
+                rs.getString(9), rs.getObject(10, Integer.class), rs.getString(11), rs.getString(12),
+                rs.getTimestamp(13).toInstant(),
+                rs.getTimestamp(14) == null ? null : rs.getTimestamp(14).toInstant());
     }
 
     private RowMapper<ResourceGroup> groupMapper() {

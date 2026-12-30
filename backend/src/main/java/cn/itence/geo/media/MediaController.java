@@ -1,7 +1,11 @@
 package cn.itence.geo.media;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -17,6 +21,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import cn.itence.geo.common.auth.OperatorResolver;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
@@ -54,6 +59,10 @@ public class MediaController {
 
     public record BatchRegenerateRequest(@NotBlank String projectId,
                                          @NotEmpty @Size(max = 100) List<@NotBlank String> assetIds) {
+    }
+
+    public record BatchDownloadRequest(@NotBlank String projectId,
+                                       @NotEmpty @Size(max = 50) List<@NotBlank String> assetIds) {
     }
 
     @PostMapping("/media-assets/uploads")
@@ -129,6 +138,19 @@ public class MediaController {
     public MediaService.BatchRegenerateResult regenerateBatch(@Valid @RequestBody BatchRegenerateRequest request,
                                                               HttpServletRequest httpRequest) {
         return service.regenerateBatch(operators.require(httpRequest), request.projectId(), request.assetIds());
+    }
+
+    /** 批量打包下载：先校验归属、状态与总量，再流式写 ZIP。 */
+    @PostMapping("/media-assets/batch-download")
+    public void batchDownload(@Valid @RequestBody BatchDownloadRequest request, HttpServletRequest httpRequest,
+                              HttpServletResponse response) throws IOException {
+        MediaService.BatchPackage bundle = service.prepareBatchDownload(operators.require(httpRequest),
+                request.projectId(), request.assetIds());
+        response.setContentType("application/zip");
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                .filename(bundle.filename(), StandardCharsets.UTF_8).build().toString());
+        service.writeBatch(bundle, response.getOutputStream());
+        response.flushBuffer();
     }
 
     @PatchMapping("/media-assets/{id}")

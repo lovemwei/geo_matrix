@@ -70,6 +70,9 @@ public enum ErrorCode {
     /** 授权会话状态或时效不满足。 */
     CHANNEL_AUTHORIZATION_INVALID(HttpStatus.CONFLICT, "授权会话无效或已过期"),
 
+    /** 当前渠道未开放该能力（如私信读取或回复），界面应隐藏对应操作。 */
+    CHANNEL_CAPABILITY_UNAVAILABLE(HttpStatus.CONFLICT, "该渠道未开放此能力"),
+
     /** 设备凭据缺失、无效或设备已撤销。 */
     EXECUTOR_UNAUTHENTICATED(HttpStatus.UNAUTHORIZED, "执行终端未通过身份校验"),
 

@@ -35,7 +35,11 @@ public class TextResourceController {
     public record CreateTextRequest(@NotBlank String projectId,
                                     @NotBlank @Pattern(regexp = "^(TITLE|TOPIC|KEYWORD|DESCRIPTION)$") String kind,
                                     @NotBlank @Size(max = 4000) String content,
-                                    @Size(max = 36) String groupId) {
+                                    @Size(max = 36) String groupId,
+                                    @Size(max = 64) String category) {
+    }
+
+    public record CategoryRequest(@Size(max = 64) String category) {
     }
 
     public record ArchiveRequest(@NotBlank @Pattern(regexp = "^(true|false)$") String archive) {
@@ -49,23 +53,41 @@ public class TextResourceController {
     @GetMapping("/text-resources")
     public List<TextResourceService.ResourceResponse> list(@RequestParam String projectId,
                                                            @RequestParam(required = false) String kind,
+                                                           @RequestParam(required = false) String category,
                                                            @RequestParam(required = false) String groupId,
                                                            @RequestParam(required = false) String source,
                                                            @RequestParam(required = false) String status,
                                                            HttpServletRequest request) {
-        return service.list(operators.require(request), projectId, kind, groupId, source, status);
+        return service.list(operators.require(request), projectId, kind, category, groupId, source, status);
+    }
+
+    /** 已有分类：页面筛选与归类下拉的数据来源。 */
+    @GetMapping("/text-resources/categories")
+    public List<String> categories(@RequestParam String projectId,
+                                   @RequestParam(required = false) String kind,
+                                   HttpServletRequest request) {
+        return service.listCategories(operators.require(request), projectId, kind);
     }
 
     @PostMapping("/text-resources")
     public ResponseEntity<TextResourceService.ResourceResponse> create(@Valid @RequestBody CreateTextRequest body,
                                                                        HttpServletRequest request) {
         return ResponseEntity.status(201).body(service.createManual(operators.require(request), body.projectId(),
-                body.kind(), body.content(), body.groupId()));
+                body.kind(), body.content(), body.groupId(), body.category()));
     }
 
+    /** 归档：沿用无请求体的 PATCH，保持既有调用方兼容。 */
     @PatchMapping("/text-resources/{id}")
     public TextResourceService.ResourceResponse archive(@PathVariable String id, HttpServletRequest request) {
         return service.archive(operators.require(request), id);
+    }
+
+    /** 归类：分类留空即清除分类。 */
+    @PatchMapping("/text-resources/{id}/category")
+    public TextResourceService.ResourceResponse categorize(@PathVariable String id,
+                                                           @RequestBody CategoryRequest body,
+                                                           HttpServletRequest request) {
+        return service.updateCategory(operators.require(request), id, body.category());
     }
 
     @GetMapping("/resource-groups")

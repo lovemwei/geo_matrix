@@ -2,7 +2,7 @@ import type { Component } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 import {
   Calendar, ChatDotSquare, Coin, Document, FolderOpened, Grid, MagicStick, Message,
-  Picture, Promotion, Reading, Search, Setting, User,
+  Odometer, Picture, Promotion, Reading, Search, Setting, User,
 } from '@element-plus/icons-vue'
 
 /** 规划批次，对应设计文档第 1 节的分期范围。 */
@@ -75,11 +75,7 @@ export const menuTree: MenuNode[] = [
     icon: ChatDotSquare,
     children: [
       { key: 'prompts', title: '提示词管理', to: { path: '/prompts' } },
-      roadmapLeaf('agents', '智能体中心', {
-        phase: 'P3',
-        bullets: ['按分类与名称查找智能体', '常用资料入口；聊天能力后续补齐'],
-        next: 'P3 立项后确定使用场景与常用资料范围。',
-      }),
+      { key: 'agents', title: '智能体中心', to: { path: '/agents' } },
     ],
   },
   { key: 'ai-creation', title: 'AI 一键创作', icon: MagicStick, to: { path: '/ai-creation' } },
@@ -88,16 +84,8 @@ export const menuTree: MenuNode[] = [
     title: 'AI 图片与制图',
     icon: Picture,
     children: [
-      roadmapLeaf('ai-image', 'AI 图片创作', {
-        phase: 'P1',
-        bullets: ['文生图、图生图、参考图与输出分组', '图像规格与生成张数可配，结果进素材库'],
-        next: '与素材入库共用对象存储与来源标记（当前素材库已可用）。',
-      }),
-      roadmapLeaf('smart-image', '智能制图', {
-        phase: 'P3',
-        bullets: ['从标题分类与知识库派生标题及 GEO 短文', '支持编辑、试看与批量归档'],
-        next: '需先有标题分类（GEO/SEO 优化）。',
-      }),
+      { key: 'ai-image', title: 'AI 图片创作', to: { path: '/ai-image' } },
+      { key: 'smart-image', title: '智能制图', to: { path: '/smart-images' } },
       { key: 'template-image', title: '模板制图', to: { path: '/templates' } },
     ],
   },
@@ -156,21 +144,9 @@ export const menuTree: MenuNode[] = [
     title: '私信与视频混剪',
     icon: Message,
     children: [
-      roadmapLeaf('messages', '私信聚合', {
-        phase: 'P3',
-        bullets: ['读取与回复拆成两项能力，界面只暴露当前账号可用的操作'],
-        next: '按渠道单独验证私信能力后再开放入口。',
-      }),
-      roadmapLeaf('auto-reply', '自动回复', {
-        phase: 'P3',
-        bullets: ['关键词触发、默认回复与候选回复配置'],
-        next: '依赖私信发送能力。',
-      }),
-      roadmapLeaf('video-mix', '快速成片', {
-        phase: 'P3',
-        bullets: ['模板、配音、多镜头脚本与结果管理；参数与计费待补采'],
-        next: '取得可用账号或样例后确认规格。',
-      }),
+      { key: 'messages', title: '私信聚合', to: { path: '/messages' } },
+      { key: 'auto-reply', title: '自动回复', to: { path: '/auto-reply' } },
+      { key: 'video-mix', title: '快速成片', to: { path: '/video-mix' } },
     ],
   },
   {
@@ -180,6 +156,7 @@ export const menuTree: MenuNode[] = [
     children: [
       { key: 'projects', title: '客户项目', to: { path: '/projects' } },
       { key: 'members', title: '成员管理', to: { path: '/members' }, adminOnly: true },
+      { key: 'monitoring', title: '运行监控', icon: Odometer, to: { path: '/monitoring' }, adminOnly: true },
     ],
   },
 ]

@@ -89,6 +89,32 @@ public class StubChannelAdapter implements ChannelAdapter {
         return new Event(null, null, null, null, null, null, raw);
     }
 
+    /** 本地替身同时开放私信读取与回复，便于把私信与自动回复链路跑通。 */
+    @Override
+    public boolean supports(Capability capability) {
+        return capability == Capability.MESSAGE_READ || capability == Capability.MESSAGE_REPLY;
+    }
+
+    @Override
+    public MessageSyncResult fetchMessages(MessageSyncRequest request) {
+        List<RemoteMessage> messages = new java.util.ArrayList<>();
+        // 固定消息用于验证去重：同一账号重复同步不会重复入库
+        String fixedId = "stub-fixed-" + Math.abs(java.util.Objects.hashCode(request.accountIdentifier()));
+        messages.add(new RemoteMessage("stub-conv-" + fixedId, fixedId, "咨询用户",
+                "IN", "你好，上门保洁怎么收费？", Instant.now().minusSeconds(600)));
+        messages.add(new RemoteMessage("stub-conv-new", "stub-new-" + UUID.randomUUID().toString().substring(0, 8),
+                "咨询用户", "IN", "周末能安排吗？", Instant.now()));
+        return new MessageSyncResult(messages, "stub-cursor-" + UUID.randomUUID().toString().substring(0, 8));
+    }
+
+    @Override
+    public ReplyResult reply(ReplyRequest request) {
+        if (request.content() == null || request.content().isBlank()) {
+            return new ReplyResult(false, null, "回复内容为空");
+        }
+        return new ReplyResult(true, "stub-out-" + UUID.randomUUID().toString().substring(0, 8), null);
+    }
+
     @Override
     public boolean supportsCancel() {
         return true;

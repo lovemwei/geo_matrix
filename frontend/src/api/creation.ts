@@ -60,6 +60,8 @@ export interface TextResourceItem {
   projectId: string
   groupId: string | null
   kind: string
+  /** 可选业务分类（品牌词/长尾词/同城等），为空表示未归类 */
+  category: string | null
   content: string
   source: string
   creationJobId: string | null

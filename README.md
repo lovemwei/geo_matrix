@@ -1,6 +1,6 @@
 # GEO 智推矩阵
 
-当前推进 S3 执行保障与 S4 工作台及交付。管理端已有客户与账号管理、素材和文本资源、知识库与提示词、AI 创作及算粒、稿件审核、资源组稿和周期排期。发布计划支持暂停、恢复和停止，人工交付可下载素材包并登记回执。工作台支持按租户日期查看发布概况，发布记录支持导出客户交付 CSV。API 与 Worker 使用同一个 Spring Boot JAR，按 profile 分进程启动。素材库支持游标分页与批量重算派生，素材派生由 Worker 异步处理；模板制图可按版本化布局把标题/描述/品牌渲染成图直接入素材库；CI 覆盖后端单元与集成、前端类型检查与构建、第三方依赖许可扫描。开发和测试使用本机 MySQL 8.0.35 和 S3 兼容存储，全程不使用 Docker。 [开发设计文档](./doc/GEO智推矩阵开发设计文档.md) · [计划完成记录](./doc/GEO智推矩阵计划完成记录.md) · [变更记录](./doc/GEO智推矩阵变更记录.md)
+当前推进 S3 执行保障与 S4 工作台及交付。管理端已有客户与账号管理、素材和文本资源、知识库与提示词、AI 创作及算粒、AI 图片创作（文生图与图生图）、稿件审核、资源组稿和周期排期。发布计划支持暂停、恢复和停止，人工交付可下载素材包并登记回执。工作台支持按租户日期查看发布概况，发布记录支持导出客户交付 CSV。API 与 Worker 使用同一个 Spring Boot JAR，按 profile 分进程启动。素材库支持游标分页与批量重算派生，素材派生由 Worker 异步处理；模板制图可按版本化布局把标题/描述/品牌渲染成图直接入素材库；平台管理新增运行监控页，接出积压与延迟、状态分布、恢复演练与账务核验；文本资源支持按业务分类维护与归类，素材库支持多选打包下载，矩阵账号内联提示授权到期；智能制图按标题分类派生 GEO 短文并套模板批量出图；私信聚合与自动回复按渠道能力位开放（读取、回复分别声明）；智能体中心按分类维护系统提示词与常用资料；快速成片把多段视频直拼为一条成片（合成走可替换端口）；CI 覆盖后端单元与集成、前端类型检查与构建、第三方依赖许可扫描。开发和测试使用本机 MySQL 8.0.35 和 S3 兼容存储，全程不使用 Docker。 [开发设计文档](./doc/GEO智推矩阵开发设计文档.md) · [计划完成记录](./doc/GEO智推矩阵计划完成记录.md) · [变更记录](./doc/GEO智推矩阵变更记录.md)
 
 ## 本地启动
 
@@ -114,6 +114,18 @@ OpenAPI 文档在 `/v3/api-docs`，接口调试页在 [Swagger UI](http://127.0.
 
 24. 渠道回调。`POST /api/v1/webhooks/channels/{channel}` 校验 `X-Signature`（SHA-256(secret + 原始报文)），缺少 `GEO_CHANNEL_WEBHOOK_SECRET` 时拒绝回调。报文须带 `eventId`、`itemId`、发送许可的 `businessKey` 和 `result`（`SUCCEEDED`、`FAILED` 或 `UNKNOWN`），可附平台确认的 `publishedAt`。渠道事件按稳定事件标识去重，归并时检查发送尝试和发布项状态。
 
+25. AI 图片创作。`POST /api/v1/image-generations` 提交文生图或图生图（`projectId`、`prompt`、`negativePrompt`、`spec` 如 `1080x1350`、`mode` 为 `TEXT2IMG` 或 `IMG2IMG`、`count` 1～10、`referenceAssetIds` 最多 3 个、可选 `groupId`）。图生图必须带同项目 `READY` 的图片素材，文生图不接受参考图；规格边长 200～2048。提交时按张预占算粒（`GEO_GRAIN_PRICE_IMAGE`），`ImageGenerationWorker` 在 worker profile 按缺失序号补齐，产物以来源 `AI` 入素材库并排队派生，未指定分组时自动建「AI 图片-xxxxxxxx」。`GET /api/v1/image-generations?projectId=&limit=` 与 `GET /api/v1/image-generations/{id}` 返回进度与成品引用；`POST /api/v1/image-generations/{id}/retry` 只补缺失张数并只为缺失部分重新预占。成功部分结算、其余退回，重复完成不重复扣费。
+
+26. 文本资源分类与素材打包。`GET /api/v1/text-resources` 支持 `category` 过滤，`GET /api/v1/text-resources/categories?projectId=&kind=` 返回已有分类，`PATCH /api/v1/text-resources/{id}/category` 归类（传空串清除），`POST /api/v1/text-resources` 可带 `category`（≤64 字）；分类只影响维护视角，组稿与发布仍按分组取内容。素材打包：`POST /api/v1/media-assets/batch-download` 传 `projectId` 与 1～50 个 `assetIds`，先校验归属、状态（`READY`／`ARCHIVED`）与总量（≤300MB），再流式返回 ZIP（条目 `media/01-原名.png`）。
+
+27. 智能制图。`POST /api/v1/smart-image-tasks` 传 `projectId`、`titleCategory`（标题资源分类）、`templateId`（须 ACTIVE）、可选 `knowledgeBaseId`（留空用项目默认库）、`articleLength`（100～600）、`count`（1～10）与可选 `groupId`。提交时按分类取 ACTIVE 标题并冻结，`SmartImageWorker` 在 worker profile 先补 GEO 短文（入 `text_resource`，`kind=DESCRIPTION`、`category=标题分类`），再经模板渲染出图（`media_asset` 来源 `TEMPLATE`，`creation_job_id` 为任务号、`output_no` 为序号）。算粒只按短文计（`GEO_GRAIN_PRICE_DESCRIPTION`），模板渲染是本机合并不计费；`GET /api/v1/smart-image-tasks?projectId=` 与 `/{id}` 返回进度、短文与成品，`POST /{id}/retry` 只为缺失序号补跑。
+
+28. 私信聚合与自动回复。适配器按能力位开放：`GET /api/v1/channel-messages/capabilities?projectId=` 返回每个账号的 `readEnabled`／`replyEnabled`、未读数与同步状态；`POST /channel-messages/sync`（`projectId`、`accountId`）按渠道游标拉取，消息以（账号，平台消息号）唯一去重；`GET /channel-messages?projectId=&accountId=&unreadOnly=&limit=`、`POST /channel-messages/{id}/read`、`POST /channel-messages/{id}/replies`（内容 1～1000 字，回复成功后写一条 `OUT` 消息）。渠道未声明能力时返回 409 `CHANNEL_CAPABILITY_UNAVAILABLE`。自动回复：`GET|POST /auto-reply-rules`、`PATCH|DELETE /auto-reply-rules/{id}`（`KEYWORD` 或 `DEFAULT`、关键词 ≤20 个、`priority` 0～1000、`accountId` 留空表示项目级）、`GET /auto-reply-logs?projectId=`；`AutoReplyWorker` 在 worker profile 每轮处理 20 条未回复消息，按账号专属 → 项目级、同层优先级升序匹配，一条消息只回一次。
+
+29. 智能体中心。`POST /api/v1/agents`（`projectId`、`name`、`category`、`description`、`systemPrompt` 1～2000 字、`knowledgeBaseIds` ≤5）建目录，同名 409；`GET /api/v1/agents?projectId=&category=&keyword=&status=` 默认只返回 `ACTIVE`，`GET /agents/categories` 返回已有分类；`PATCH /agents/{id}` 改内容或传 `archive` 归档与恢复。关联知识库须为同项目 `ACTIVE` 库。本轮只做目录与系统提示词，聊天能力等模型权限确认后再开。
+
+30. 快速成片。`POST /api/v1/video-mix-tasks`（`projectId`、`title`、`script`、`subtitleEnabled`、`durationSeconds` 3～60、`spec` 如 `1080x1920`、`clipAssetIds` 1～10 段同项目 `READY` 视频、可选 `groupId`）提交后按次预占算粒（`GEO_GRAIN_PRICE_MIX`，默认 20），`VideoMixWorker` 在 worker profile 下载素材、经 `VideoComposer` 合成、上传产物并以来源 `MIX` 入素材库（自动排队派生封面帧），成功结算、失败退回。`GET /api/v1/video-mix-tasks?projectId=` 与 `/{id}` 返回进度与产物，`POST /{id}/retry` 重排失败任务。合成实现由 `geo.video.provider` 选择：默认 `stub` 用 jcodec 本地编码（取每段首帧、cover 缩放、5fps、标题与字幕烧入），接 FFmpeg 或外部服务时实现同一端口即可。
+
 ### 3. 独立启动管理端
 
 ```powershell
@@ -135,8 +147,8 @@ npm run dev
 | 位置 | 职责 |
 | --- | --- |
 | `frontend/src/` | Vue 3、TypeScript、Element Plus 管理端，含路由、工作台和健康接口调用 |
-| `backend/src/main/java/cn/itence/geo/` | `project` 租户、成员、客户项目与访问权限，`publishing` 发布计划、预览确认、执行器与终端配对/认领/回传，`creation` 创作与费用，`media` 媒体与派生队列，`graphics` 模板制图，`content` 稿件，`channel` 渠道，`monitoring` 运行可见性 |
-| `frontend/src/views/` | 工作台、登录与初始化、客户项目、成员管理、发布计划（含预览/确认/终端启动）、发布记录（尝试/回执/重试）、执行终端（配对码、设备、授权范围）、素材库（含预览/下载/派生/翻页/批量重算）、模板制图（模板编辑与渲染）、企业知识库、提示词管理、AI 一键创作、创作历史、算粒明细、文本资源、矩阵账号、稿件与审核、模块规划占位页 |
+| `backend/src/main/java/cn/itence/geo/` | `project` 租户、成员、客户项目与访问权限，`publishing` 发布计划、预览确认、执行器与终端配对/认领/回传，`creation` 创作、图片生成与费用，`media` 媒体与派生队列，`graphics` 模板制图，`content` 稿件，`channel` 渠道，`monitoring` 运行可见性 |
+| `frontend/src/views/` | 工作台、登录与初始化、客户项目、成员管理、发布计划（含预览/确认/终端启动）、发布记录（尝试/回执/重试）、执行终端（配对码、设备、授权范围）、素材库（含预览/下载/批量下载打包/派生/翻页/批量重算）、模板制图（模板编辑与渲染）、智能制图（分类标题 → GEO 短文 → 模板出图）、企业知识库、提示词管理、智能体中心（分类目录与系统提示词）、AI 一键创作、AI 图片创作（文生图/图生图/补跑）、创作历史、算粒明细、文本资源（分类维护与归类）、矩阵账号（授权到期提醒）、稿件与审核、私信聚合（能力卡片、同步、展开回复）、自动回复（规则与回复日志）、快速成片（多镜头直拼、字幕、封面预览）、运行监控（积压与延迟、发布项状态分布、账号与算粒、恢复演练、账务核验）、模块规划占位页 |
 | `frontend/src/layout/` | 若依式后台布局（侧栏、导航、标签页、内容区）；`menu.ts` 按复刻方案复原原站目录，未实现模块指向规划占位页 |
 | `scripts/dev-mysql.ps1` | 本地开发用 MySQL 8.0.35 独立实例（启动、停止、状态），不使用 Docker |
 | `scripts/dev-s3.ps1` | 本地开发用 S3 兼容存储 s3proxy（启动、停止、状态），不使用 Docker |
@@ -152,7 +164,7 @@ npm run dev
 mvn -f backend/pom.xml test
 ```
 
-单元测试直接运行。集成测试（幂等与审计 9、计划草稿与权限 8、媒体入库 4、媒体派生 4、素材列表分页与批量重算 3、素材处理队列 3、模板制图 2、视频规格 1、知识库与提示词 5、创作链路 3、渠道账号 4、渠道授权 6、稿件与审核 4、审核辅助 2、预览与确认 12、发布执行 4、执行保障与交付 6、平台原生定时与去重 3、批量与通知 3、监控与恢复 3、终端执行 8）需要真实 MySQL 8.0.35 与 S3 兼容存储（本项目不使用 Docker）：预先创建测试库并起好 S3 后设置 `GEO_TEST_DB_*` 与 `GEO_S3_*`，任一未配置时自动跳过（幂等测试键带运行前缀；计划与媒体测试在每个用例前清空组织类数据）。
+单元测试直接运行。集成测试（幂等与审计 9、计划草稿与权限 8、媒体入库 4、媒体派生 4、素材列表分页与批量重算 3、素材处理队列 3、模板制图 2、视频规格 1、知识库与提示词 5、创作链路 3、图片生成 5、文本分类 2、素材批量下载 2、智能制图 4、私信与自动回复 3、智能体目录 3、快速成片 3、渠道账号 4、渠道授权 6、稿件与审核 4、审核辅助 2、预览与确认 12、发布执行 4、执行保障与交付 6、平台原生定时与去重 3、批量与通知 3、监控与恢复 3、终端执行 8）需要真实 MySQL 8.0.35 与 S3 兼容存储（本项目不使用 Docker）：预先创建测试库并起好 S3 后设置 `GEO_TEST_DB_*` 与 `GEO_S3_*`，任一未配置时自动跳过（幂等测试键带运行前缀；计划与媒体测试在每个用例前清空组织类数据）。
 
 ```powershell
 $env:GEO_TEST_DB_URL = 'jdbc:mysql://127.0.0.1:3307/geo_matrix_test'

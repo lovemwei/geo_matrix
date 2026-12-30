@@ -12,6 +12,8 @@ public class GrainProperties {
     private long topic = 1;
     private long description = 2;
     private long image = 10;
+    /** 快速成片按次计费：一次合成一交付算一次。 */
+    private long mix = 20;
 
     public long priceOf(String type) {
         return switch (type) {
@@ -19,6 +21,7 @@ public class GrainProperties {
             case "TOPIC" -> topic;
             case "DESCRIPTION" -> description;
             case "IMAGE" -> image;
+            case "MIX" -> mix;
             default -> 0L;
         };
     }
@@ -53,5 +56,13 @@ public class GrainProperties {
 
     public void setImage(long image) {
         this.image = image;
+    }
+
+    public long getMix() {
+        return mix;
+    }
+
+    public void setMix(long mix) {
+        this.mix = mix;
     }
 }

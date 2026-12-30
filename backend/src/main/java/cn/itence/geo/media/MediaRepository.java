@@ -199,6 +199,19 @@ public class MediaRepository {
                 java.sql.Timestamp.from(createdAt), jobId, outputNo);
     }
 
+    /** 按来源任务读生成产物：智能制图与图片创作都用任务号 + 序号定位成品。 */
+    public record GeneratedOutput(String id, String originalName, Integer width, Integer height, int outputNo,
+                                  java.time.Instant createdAt) {
+    }
+
+    public List<GeneratedOutput> listGeneratedByJob(String jobId) {
+        return jdbc.query("SELECT id, original_name, width, height, output_no, created_at FROM media_asset "
+                        + "WHERE creation_job_id = ? ORDER BY output_no",
+                (rs, rowNum) -> new GeneratedOutput(rs.getString(1), rs.getString(2),
+                        rs.getObject(3, Integer.class), rs.getObject(4, Integer.class), rs.getInt(5),
+                        rs.getTimestamp(6).toInstant()), jobId);
+    }
+
     public List<Integer> generatedOutputNumbers(String jobId) {
         return jdbc.query("SELECT output_no FROM media_asset WHERE creation_job_id = ? ORDER BY output_no",
                 (rs, rowNum) -> rs.getInt(1), jobId);

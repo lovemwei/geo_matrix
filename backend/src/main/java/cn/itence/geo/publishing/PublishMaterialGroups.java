@@ -55,7 +55,8 @@ class PublishMaterialGroups {
         texts.findGroup(groupId).filter(group -> plan.tenantId().equals(group.tenantId())
                         && plan.projectId().equals(group.projectId()) && kind.equals(group.kind()))
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_ACCESSIBLE, "文本分组不可访问"));
-        return texts.list(plan.tenantId(), plan.projectId(), kind, groupId, null, "ACTIVE").stream()
+        // 组稿按分组取，不按分类过滤：分类只影响页面维护视角
+        return texts.list(plan.tenantId(), plan.projectId(), kind, null, groupId, null, "ACTIVE").stream()
                 .sorted(Comparator.comparing(TextResource::createdAt).thenComparing(TextResource::id))
                 .map(TextResource::content).filter(text -> !"TOPIC".equals(kind) || !"#".equals(text))
                 .toList();

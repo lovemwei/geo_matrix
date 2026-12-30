@@ -2,12 +2,20 @@ package cn.itence.geo.media;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
@@ -32,6 +40,10 @@ public class MediaService {
     /** 列表单页上限与批量重算上限：与前端分页、批量选择保持一致。 */
     private static final int MAX_PAGE_SIZE = 200;
     private static final int MAX_BATCH_SIZE = 100;
+    /** 批量下载：单次最多 50 个素材、总量不超过 300MB，避免一次打包把内存与带宽打满。 */
+    private static final int MAX_BATCH_DOWNLOAD = 50;
+    private static final long MAX_BATCH_DOWNLOAD_BYTES = 300L * 1024 * 1024;
+    private static final DateTimeFormatter ZIP_STAMP = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
 
     private final MediaRepository repository;
     private final MediaStorage storage;
@@ -346,6 +358,96 @@ public class MediaService {
         }
         MediaStorage.PresignedUpload presigned = storage.presignGet(objectKey, downloadTtl);
         return new DownloadLink(normalized, presigned.url(), presigned.expiresAt());
+    }
+
+    /** 批量下载的内容清单：先校验再写流，避免打包到一半才发现某个素材不可访问。 */
+    public record BatchPackage(String filename, List<MediaAsset> assets, long totalBytes) {
+    }
+
+    /** 组装批量下载包：去重、校验归属与状态，并限制总量。 */
+    public BatchPackage prepareBatchDownload(AuthenticatedOperator operator, String projectId,
+                                             List<String> assetIds) {
+        if (assetIds == null || assetIds.isEmpty()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "请至少选择 1 个素材");
+        }
+        if (assetIds.size() > MAX_BATCH_DOWNLOAD) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    "单次最多打包 " + MAX_BATCH_DOWNLOAD + " 个素材");
+        }
+        ClientProject project = guard.requireViewable(operator, projectId);
+        List<MediaAsset> assets = new ArrayList<>();
+        long totalBytes = 0;
+        for (String assetId : assetIds) {
+            if (assetId == null || assetId.isBlank()) {
+                continue;
+            }
+            if (assets.stream().anyMatch(row -> row.id().equals(assetId.trim()))) {
+                continue;
+            }
+            MediaAsset asset = repository.findAsset(assetId.trim())
+                    .filter(row -> operator.tenantId().equals(row.tenantId()) && project.id().equals(row.projectId()))
+                    .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_ACCESSIBLE, "素材不存在或不可访问"));
+            if (!List.of("READY", "ARCHIVED").contains(asset.status())) {
+                throw new BusinessException(ErrorCode.CONFLICT, "素材尚未上传完成，暂时不能下载");
+            }
+            totalBytes += asset.sizeBytes();
+            assets.add(asset);
+        }
+        if (assets.isEmpty()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "请至少选择 1 个素材");
+        }
+        if (totalBytes > MAX_BATCH_DOWNLOAD_BYTES) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    "单次打包总量需不超过 " + (MAX_BATCH_DOWNLOAD_BYTES / 1024 / 1024) + "MB，请分次下载");
+        }
+        return new BatchPackage("media-batch-" + LocalDateTime.now().format(ZIP_STAMP) + ".zip", assets, totalBytes);
+    }
+
+    /** 把清单写成 ZIP：按选择顺序编号，原名保留为可读后缀。 */
+    public void writeBatch(BatchPackage bundle, OutputStream output) throws IOException {
+        try (ZipOutputStream zip = new ZipOutputStream(output, StandardCharsets.UTF_8)) {
+            int index = 0;
+            for (MediaAsset asset : bundle.assets()) {
+                String name = String.format(Locale.ROOT, "media/%02d-%s.%s", ++index,
+                        safeStem(asset.originalName()), extensionOf(asset));
+                try (InputStream file = storage.openStream(asset.objectKey())) {
+                    zip.putNextEntry(new ZipEntry(name));
+                    if (file.transferTo(zip) != asset.sizeBytes()) {
+                        throw new BusinessException(ErrorCode.MEDIA_STORAGE_UNAVAILABLE,
+                                "素材大小与入库记录不一致，请刷新后重试");
+                    }
+                    zip.closeEntry();
+                }
+            }
+        }
+    }
+
+    private static String safeStem(String originalName) {
+        String name = originalName == null || originalName.isBlank() ? "asset" : originalName.trim();
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) {
+            name = name.substring(0, dot);
+        }
+        name = name.replaceAll("[\\\\/:*?\"<>|\\s]+", "_");
+        return name.length() > 60 ? name.substring(0, 60) : name;
+    }
+
+    /** 扩展名以入库时的实际类型为准，未知类型退回文件名后缀。 */
+    private static String extensionOf(MediaAsset asset) {
+        String byType = switch (asset.contentType()) {
+            case "image/jpeg" -> "jpg";
+            case "image/png" -> "png";
+            case "image/webp" -> "webp";
+            case "video/mp4" -> "mp4";
+            case "video/quicktime" -> "mov";
+            default -> null;
+        };
+        if (byType != null) {
+            return byType;
+        }
+        String name = asset.originalName() == null ? "" : asset.originalName();
+        int dot = name.lastIndexOf('.');
+        return dot > 0 && dot < name.length() - 1 ? name.substring(dot + 1).toLowerCase(Locale.ROOT) : "bin";
     }
 
     /** 缩略图字节：没有派生时按需生成，供列表预览使用。 */

@@ -4,7 +4,7 @@ defineOptions({ name: 'MediaView' })
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Upload } from '@element-plus/icons-vue'
-import { ApiError, request } from '../api/http'
+import { ApiError, request, requestZip } from '../api/http'
 import { apiBaseUrl } from '../config'
 import { currentProject, session } from '../stores/session'
 
@@ -59,6 +59,7 @@ const pageStarts = ref([''])
 const hasNextPage = ref(false)
 const selectedAssets = ref<Asset[]>([])
 const regenerating = ref(false)
+const downloading = ref(false)
 
 interface VariantInfo {
   kind: string
@@ -383,6 +384,31 @@ async function regenerateSelected() {
   }
 }
 
+/** 批量下载：服务端先校验归属、状态与总量，再流式打包成 ZIP。 */
+async function downloadSelected() {
+  if (!currentProject.value || selectedAssets.value.length === 0) return
+  downloading.value = true
+  try {
+    const blob = await requestZip('/media-assets/batch-download', {
+      method: 'POST',
+      token: session.token,
+      body: { projectId: currentProject.value.id, assetIds: selectedAssets.value.map((asset) => asset.id) },
+    })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    const stamp = new Date().toISOString().slice(0, 10)
+    link.href = url
+    link.download = `media-batch-${stamp}.zip`
+    link.click()
+    URL.revokeObjectURL(url)
+    ElMessage.success(`已打包 ${selectedAssets.value.length} 个素材`)
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+  } finally {
+    downloading.value = false
+  }
+}
+
 onMounted(refresh)
 onBeforeUnmount(() => clearTimeout(searchTimer))
 </script>
@@ -396,6 +422,9 @@ onBeforeUnmount(() => clearTimeout(searchTimer))
     <div class="page-actions">
       <el-button :loading="loading" @click="refresh">刷新</el-button>
       <el-button :disabled="!currentProject" @click="groupDialogVisible = true">新建分组</el-button>
+      <el-button :loading="downloading" :disabled="selectedAssets.length === 0" @click="downloadSelected">
+        批量下载{{ selectedAssets.length ? `（${selectedAssets.length}）` : '' }}
+      </el-button>
       <el-button :loading="regenerating" :disabled="selectedAssets.length === 0" @click="regenerateSelected">
         批量重算派生{{ selectedAssets.length ? `（${selectedAssets.length}）` : '' }}
       </el-button>

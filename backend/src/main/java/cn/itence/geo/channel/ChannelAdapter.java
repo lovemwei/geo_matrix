@@ -3,6 +3,9 @@ package cn.itence.geo.channel;
 import java.time.Instant;
 import java.util.List;
 
+import cn.itence.geo.common.error.BusinessException;
+import cn.itence.geo.common.error.ErrorCode;
+
 /**
  * 渠道适配统一接口（设计文档 §11）：授权、内容校验、提交、结果查询、回调解析与可选取消。
  * 按平台与账号类型确定具体可用能力；本地替身与真实平台实现可替换。
@@ -119,6 +122,47 @@ public interface ChannelAdapter {
 
     /** 解析回调报文，返回可归并的事件。 */
     Event parseWebhook(String raw, String channel);
+
+    /** 渠道能力位：私信的读取与回复分别建模，未开放的能力界面不展示入口。 */
+    enum Capability {
+        MESSAGE_READ,
+        MESSAGE_REPLY
+    }
+
+    /** 当前适配是否具备该能力；默认不具备，真实适配需按平台权限显式声明。 */
+    default boolean supports(Capability capability) {
+        return false;
+    }
+
+    /** 同步私信的请求：cursor 为平台游标，首次为空。 */
+    record MessageSyncRequest(String accountIdentifier, String channel, String cursor, int limit,
+                              String accessToken) {
+    }
+
+    /** 平台侧消息：direction 取 IN / OUT，messageId 在同一账号内唯一。 */
+    record RemoteMessage(String conversationId, String messageId, String senderName, String direction,
+                         String content, Instant sentAt) {
+    }
+
+    record MessageSyncResult(List<RemoteMessage> messages, String nextCursor) {
+    }
+
+    record ReplyRequest(String conversationId, String accountIdentifier, String channel, String content,
+                        String accessToken) {
+    }
+
+    record ReplyResult(boolean delivered, String messageId, String error) {
+    }
+
+    /** 读取私信：未开放能力时抛 CHANNEL_CAPABILITY_UNAVAILABLE，由接口层转 409。 */
+    default MessageSyncResult fetchMessages(MessageSyncRequest request) {
+        throw new BusinessException(ErrorCode.CHANNEL_CAPABILITY_UNAVAILABLE, "该渠道未开放私信读取能力");
+    }
+
+    /** 回复私信：未开放能力时抛 CHANNEL_CAPABILITY_UNAVAILABLE。 */
+    default ReplyResult reply(ReplyRequest request) {
+        throw new BusinessException(ErrorCode.CHANNEL_CAPABILITY_UNAVAILABLE, "该渠道未开放私信回复能力");
+    }
 
     /** 是否支持取消。 */
     default boolean supportsCancel() {

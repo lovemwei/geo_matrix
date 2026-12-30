@@ -47,7 +47,7 @@ public class CreationPersistence {
         Instant now = Instant.now();
         for (int index = 0; index < numbers.size(); index++) {
             texts.insert(new TextResource(UUID.randomUUID().toString(), job.tenantId(), request.projectId(),
-                    groupId, job.type(), contents.get(index), "AI", job.id(), numbers.get(index), "ACTIVE",
+                    groupId, job.type(), null, contents.get(index), "AI", job.id(), numbers.get(index), "ACTIVE",
                     request.createdBy(), now, null));
         }
     }
